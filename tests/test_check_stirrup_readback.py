@@ -115,3 +115,56 @@ def test_readback_disconnect_reports_commit_without_retry(fake_provider):
     with pytest.raises(ToolError, match="was committed, but readback failed.*disconnected"):
         write(fake_provider, definition=definition(133), original_id=33)
     assert fake_provider._cdb.count("set_check_stirrup") == fake_provider._mdb.count("update_model") == 1
+
+
+def assign(provider, request):
+    return tool_fns(register_check_snapshot_tools, provider)["set_element_stirrups"](request=request)
+
+
+@pytest.mark.parametrize("shear", [None, [], [[2, 0, 55, 33, 0], [1, 33, 0, 0, 55]]])
+@pytest.mark.parametrize("torsion", [None, [], [[2, 33, 55], [1, 0, 33]]])
+def test_assignments_replace_only_explicit_families(fake_provider, shear, torsion):
+    before, _ = states()
+    expected = deepcopy(before)
+    request = {"shear": shear, "torsion": torsion}
+    for key, rows in request.items():
+        if rows is not None:
+            expected[key] = sorted(rows, key=lambda row: row[0])
+    fake_provider._cdb.get_model_stirrups = Mock(side_effect=[before, expected])
+    assert assign(fake_provider, request)["data"] == expected
+    assert fake_provider._cdb.last("set_element_stirrups")[2] == request
+    assert fake_provider._cdb.count("set_element_stirrups") == fake_provider._mdb.count("update_model") == 1
+
+
+def test_omitted_assignment_families_keep_both(fake_provider):
+    before, _ = states()
+    fake_provider._cdb.get_model_stirrups = Mock(return_value=before)
+    assert assign(fake_provider, {})["data"] == before
+    assert fake_provider._cdb.last("set_element_stirrups")[2] == {"shear": None, "torsion": None}
+
+
+@pytest.mark.parametrize("changed", ["shear", "torsion", "definitions", "malformed", "disconnected"])
+def test_assignment_readback_rejects_partial_change_without_replay(fake_provider, changed):
+    before, _ = states()
+    after = {**deepcopy(before), "shear": []}
+    if changed == "shear":
+        after["shear"] = before["shear"]
+    elif changed == "torsion":
+        after["torsion"] = []
+    elif changed == "definitions":
+        after["definitions"][0]["LimbsNumber"] = 8
+    fake_provider._cdb.get_model_stirrups = Mock(side_effect=[before,
+        None if changed == "malformed" else RuntimeError("disconnected") if changed == "disconnected" else after])
+    with pytest.raises(ToolError, match="was committed, but readback failed"):
+        assign(fake_provider, {"shear": []})
+    assert fake_provider._cdb.count("set_element_stirrups") == fake_provider._mdb.count("update_model") == 1
+
+
+def test_assignment_setter_failure_does_not_commit_or_read_after(fake_provider):
+    fake_provider._cdb.get_model_stirrups = Mock(return_value=states()[0])
+    fake_provider._cdb.set_element_stirrups = Mock(side_effect=RuntimeError("rejected reference"))
+    with pytest.raises(ToolError, match="rejected reference"):
+        assign(fake_provider, {"torsion": [[1, 999, 0]]})
+    fake_provider._cdb.get_model_stirrups.assert_called_once()
+    fake_provider._cdb.set_element_stirrups.assert_called_once()
+    assert fake_provider._mdb.calls == []

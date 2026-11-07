@@ -45,6 +45,7 @@ def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
         "set_check_material": "get_check_material_snapshots", "remove_check_material": "get_check_material_snapshots",
         "set_check_case": "get_check_case_snapshots", "remove_check_case_snapshot": "get_check_case_snapshots",
         "set_check_stirrup": "get_model_stirrups",
+        "set_element_stirrups": "get_model_stirrups",
     }.get(method)
     if getter:
         if not callable(getattr(p._cdb, getter, None)):
@@ -55,6 +56,10 @@ def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
                 submitted = any(h == "SET-CHECK-STIRRUP" for h, _ in wire)
                 before = [{**kwargs["definition"], "StirrupTypeId": kwargs["original_id"]}] if kwargs.get("original_id") else []
                 return {"definitions": [kwargs["definition"]] if submitted else before, "shear": [], "torsion": []}
+            if method == "set_element_stirrups":
+                submitted = any(h == "SET-ELEMENT-STIRRUPS" for h, _ in wire)
+                return {"definitions": [], **{key: sorted(kwargs.get(key) or [], key=lambda row: row[0]) if submitted else []
+                        for key in ("shear", "torsion")}}
             return [kwargs["definition"]] if method.startswith("set_") else []
         monkeypatch.setattr(p._cdb, getter, read_snapshot)
     if gateway:
@@ -202,7 +207,13 @@ def test_missing_snapshot_api_fails_explicitly(fake_provider):
     ([[1, 3, 0, 3, 0]], [[1, 3, 0]]),
 ])
 def test_assignment_none_empty_and_zero_are_distinct(fake_provider, shear, torsion):
-    tool_fns(register_check_snapshot_tools, fake_provider)["set_element_stirrups"](request={"shear": shear, "torsion": torsion})
+    definition = {**next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_stirrup"), "StirrupTypeId": 3}
+    before = {"definitions": [definition], "shear": [[2, 0, 3, 0, 3]], "torsion": [[2, 0, 3]]}
+    after = {"definitions": [definition], "shear": before["shear"] if shear is None else shear,
+             "torsion": before["torsion"] if torsion is None else torsion}
+    fake_provider._cdb.get_model_stirrups = Mock(side_effect=[before, after])
+    result = tool_fns(register_check_snapshot_tools, fake_provider)["set_element_stirrups"](request={"shear": shear, "torsion": torsion})
+    assert result["data"] == after
     assert fake_provider._cdb.calls == [("set_element_stirrups", (), {"shear": shear, "torsion": torsion})]
     assert fake_provider._mdb.count("update_model") == 1
 

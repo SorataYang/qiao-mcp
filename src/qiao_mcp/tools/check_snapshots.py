@@ -133,7 +133,7 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
             raise ToolError(f"Error writing model stirrup (写入基础模型箍筋失败): {exc}") from exc
 
     @mcp.tool()
-    def set_element_stirrups(request: ElementStirrupsDefinition) -> CheckSnapshotResult:
+    def set_element_stirrups(request: ElementStirrupsDefinition) -> CheckStirrupSnapshotResult:
         """Replace base-model stirrup assignments by family (批量完整替换单元配箍).
 
         shear and torsion are separate complete snapshots. None/omitted keeps a
@@ -141,8 +141,10 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
         The same element may occur in both families, but not twice in one family.
         References are validated by QiaoTong. Legacy assign_element_stirrup remains
         available for its existing current-CSAN workflow.
-        Requires an SDK/bridge exposing the snapshot route. qtmodel 2.9.3
-        rejects this historical route with API_NOT_OPEN before sending it.
+        Requires desktop element_stirrups_snapshot=1 and cdb.get_model_stirrups.
+        Read the complete base state, commit once, then verify both families and
+        unchanged definitions. Readback failure after commit must not trigger a
+        repeated write; inspect cdb.get_model_stirrups through call_qtmodel_api.
 
         Args:
             request: shear five-entry rows and/or torsion three-entry rows, or
@@ -152,8 +154,12 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
             spec = ElementStirrupsDefinition.model_validate(request)
         except ValueError as exc:
             raise ToolInputError(f"Invalid stirrup assignments (配箍快照无效): {exc}") from exc
-        return _commit_snapshot(provider, "set_element_stirrups", "Stirrup assignment request committed (配箍请求已提交；None 保持、空列表清空)",
-                                **spec.model_dump(mode="json"))
+        try:
+            data = provider.write_element_stirrups_snapshot(**spec.model_dump(mode="json"))
+            return CheckStirrupSnapshotResult(status="success", committed=True, data=data,
+                message="Stirrup assignments verified (已核对配箍完整替换；None 保持、空列表清空)")
+        except Exception as exc:
+            raise ToolError(f"Error writing model stirrup assignments (写入基础模型配箍失败): {exc}") from exc
 
     @mcp.tool()
     def set_section_reinforcement(definition: SectionReinforcementDefinition) -> CheckSnapshotResult:

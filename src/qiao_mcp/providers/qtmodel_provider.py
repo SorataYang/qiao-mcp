@@ -1033,6 +1033,28 @@ class QtModelProvider(BridgeProvider):
                     f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
                 ) from exc
 
+    def write_element_stirrups_snapshot(self, **kwargs: Any) -> dict:
+        method = "set_element_stirrups"
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_model_stirrups", {})
+            before = self._parse_model_stirrups(read())
+            expected = {"definitions": before["definitions"], **{
+                key: before[key] if kwargs.get(key) is None else sorted(kwargs[key], key=lambda row: row[0])
+                for key in ("shear", "torsion")}}
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                actual = self._parse_model_stirrups(read())
+                if not self._equal_snapshot_value(actual, expected):
+                    raise ValueError("Stirrup assignments or preserved definitions differ from the requested change")
+                return actual
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_model_stirrups through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
     def _resolve_api_object(self, api_object: str):
         obj = {"mdb": self._mdb, "odb": self._odb, "cdb": self._cdb}.get(api_object)
         if obj is None:
