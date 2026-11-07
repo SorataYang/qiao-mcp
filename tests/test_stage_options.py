@@ -1,6 +1,7 @@
 """Construction stage precision, sub-step forwarding and legacy compatibility."""
 
 import inspect
+from importlib import import_module
 
 import pytest
 from conftest import tool_fns
@@ -119,3 +120,18 @@ def test_stage_update_keeps_explicit_definitions(qtmodel_wire):
     payload = next(p for h, p in requests if h == "UPDATE-CONSTRUCTION-STAGE")
     assert {field: payload[field] for field in definitions} == definitions
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize("register, method, header", STAGES)
+def test_sub_steps_reject_desktop_without_definition_contract(qtmodel_wire, monkeypatch, register, method, header):
+    from qtmodel.core.qt_server import QtServer
+
+    if not hasattr(import_module("qtmodel.mdb.mdb_model_stage"), "_require_stage_contract"):
+        pytest.skip("Installed SDK predates the stage capability guard")
+    provider, requests = qtmodel_wire
+    monkeypatch.setattr(QtServer, "get_connection_status", lambda: {
+        "status": "connected", "connected": True, "server": {},
+    })
+    with pytest.raises(ToolError, match="STAGE_DEFINITION_UNAVAILABLE"):
+        tool_fns(register, provider)[method](name="阶段", duration=2.75, sub_steps=[0.25, 1.5])
+    assert requests == []

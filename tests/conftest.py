@@ -92,6 +92,12 @@ def qtmodel_wire(fake_provider, monkeypatch):
         return ""
 
     monkeypatch.setattr(QtServer, "send_command", staticmethod(record))
+    # SDK 2.9.5 also probes capabilities before serializing stage sub-steps.
+    # This fixture exercises a supported wire contract entirely in memory.
+    monkeypatch.setattr(QtServer, "get_connection_status", staticmethod(lambda: {
+        "status": "connected", "connected": True, "compatible": True,
+        "server": {"construction_stage_definition": 1},
+    }))
     fake_provider._mdb = qtmodel.mdb
     fake_provider._odb = qtmodel.odb
     fake_provider._cdb = qtmodel.cdb
