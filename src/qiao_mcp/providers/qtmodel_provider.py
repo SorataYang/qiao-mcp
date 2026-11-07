@@ -909,6 +909,49 @@ class QtModelProvider(BridgeProvider):
             fn = self._validated_method("cdb", method, kwargs)
             return self._execute_model_command(fn, method, kwargs)
 
+    @staticmethod
+    def _equal_snapshot_value(actual: Any, expected: Any) -> bool:
+        if isinstance(expected, dict):
+            return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
+                QtModelProvider._equal_snapshot_value(actual[key], value) for key, value in expected.items()
+            )
+        if isinstance(expected, list):
+            return isinstance(actual, list) and len(actual) == len(expected) and all(
+                QtModelProvider._equal_snapshot_value(a, e) for a, e in zip(actual, expected, strict=True)
+            )
+        if type(expected) in (int, float):
+            return type(actual) in (int, float) and actual == expected
+        return type(actual) is type(expected) and actual == expected
+
+    def write_check_material_snapshot(self, action: str, **kwargs: Any) -> dict:
+        if action not in {"set", "reset"}:
+            raise ValueError("Unsupported check material action")
+        method = "set_check_material" if action == "set" else "remove_check_material"
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_check_material_snapshots", {})
+            index = kwargs["definition"]["index"] if action == "set" else kwargs["index"]
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                records = self._parse(read())
+                if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+                    raise ValueError("No valid check-material snapshot list")
+                if any(type(item.get("index")) is not int or item["index"] < 1 for item in records):
+                    raise ValueError("Invalid material ID in readback")
+                matches = [item for item in records if type(item.get("index")) is int and item["index"] == index]
+                if action == "set":
+                    if len(matches) != 1 or not self._equal_snapshot_value(matches[0], kwargs["definition"]):
+                        raise ValueError("Check material readback differs from the full definition")
+                elif matches:
+                    raise ValueError("Check material override still exists after reset")
+                return {"index": index, "overridden": action == "set", "definition": matches[0] if matches else None}
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_check_material_snapshots through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
     def _resolve_api_object(self, api_object: str):
         obj = {"mdb": self._mdb, "odb": self._odb, "cdb": self._cdb}.get(api_object)
         if obj is None:
@@ -965,6 +1008,8 @@ class QtModelProvider(BridgeProvider):
         elif api_object == "cdb":
             if method in self._API_CDB_MODEL_WRITES:
                 operation = "model_write"
+            elif method == "get_check_material_snapshots":
+                operation = "model_read"
             else:
                 operation = "check_run" if method.startswith(("solve", "run", "do_")) else "check_write"
         elif method.startswith(("set_", "save_", "plot_", "change_", "display_", "reset_")):

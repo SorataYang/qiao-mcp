@@ -7,6 +7,7 @@ from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.tools.check_schemas import (
     CheckCaseRequest,
     CheckMaterialRequest,
+    CheckMaterialSnapshotResult,
     CheckSnapshotResult,
     CheckStirrupDefinition,
     ElementStirrupsDefinition,
@@ -32,7 +33,7 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
     """Register fixed snapshot operations without changing legacy check contracts."""
 
     @mcp.tool()
-    def manage_check_material(request: CheckMaterialRequest) -> CheckSnapshotResult:
+    def manage_check_material(request: CheckMaterialRequest) -> CheckMaterialSnapshotResult:
         """Set a full check-material override or restore the base material (设置/恢复检算材料).
 
         set requires the complete UI-exported definition, including native model
@@ -40,8 +41,11 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
         units; do not build a replacement from an incomplete CSAN/material query.
         reset removes only the override for an explicit material ID. This is a
         base-model write with one commit, not a current-CSAN partial update.
-        Requires an SDK/bridge exposing the snapshot route. qtmodel 2.9.3
-        rejects this historical route with API_NOT_OPEN before sending it.
+        Requires cdb.get_check_material_snapshots and desktop capability
+        check_material_snapshot=1. Commit once, then verify the complete native
+        snapshot or absence of the reset override. A failed readback after commit
+        must not be retried as a write. Inspect cdb.get_check_material_snapshots
+        through call_qtmodel_api; this getter never reads the current CSAN window.
 
         Args:
             request: action=set with full definition, or action=reset with index.
@@ -50,10 +54,13 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
             spec = _MATERIAL_ADAPTER.validate_python(request)
         except ValueError as exc:
             raise ToolInputError(f"Invalid material snapshot request (检算材料请求无效): {exc}") from exc
-        if spec.action == "set":
-            return _commit_snapshot(provider, "set_check_material", "Check material snapshot committed (检算材料快照已提交)",
-                                    definition=spec.definition.model_dump(mode="json"))
-        return _commit_snapshot(provider, "remove_check_material", "Base material restored (已恢复使用基础材料)", index=spec.index)
+        try:
+            kwargs = {"definition": spec.definition.model_dump(mode="json")} if spec.action == "set" else {"index": spec.index}
+            data = provider.write_check_material_snapshot(spec.action, **kwargs)
+            return CheckMaterialSnapshotResult(status="success", committed=True, data=data,
+                message="Check material override state verified (已核对基础模型检算材料覆盖状态)")
+        except Exception as exc:
+            raise ToolError(f"Error writing model check material (写入基础模型检算材料失败): {exc}") from exc
 
     @mcp.tool()
     def manage_check_case_definition(request: CheckCaseRequest) -> CheckSnapshotResult:

@@ -35,12 +35,20 @@ def check_wire(qtmodel_wire):
 
 @pytest.mark.parametrize("call", SNAPSHOT_CALLS)
 @pytest.mark.parametrize("gateway", [False, True])
-def test_exported_snapshot_wire(check_wire, call, gateway):
+def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
     p, wire = check_wire
     method = call["method"]
     if not callable(getattr(p._cdb, method, None)):
         pytest.skip("Installed qtmodel lacks model snapshots")
     kwargs = copy.deepcopy(call["kwargs"])
+    material_read = not gateway and method in {"set_check_material", "remove_check_material"}
+    if material_read:
+        if not callable(getattr(p._cdb, "get_check_material_snapshots", None)):
+            pytest.skip("SDK lacks complete check-material snapshots")
+        def read_material():
+            wire.append(("GET-CHECK-MATERIAL-SNAPSHOTS", None))
+            return [kwargs["definition"]] if method == "set_check_material" else []
+        monkeypatch.setattr(p._cdb, "get_check_material_snapshots", read_material)
     if gateway:
         result = tool_fns(register_api_gateway_tools, p)["call_qtmodel_api"](api_object="cdb", method=method, kwargs=kwargs)
     else:
@@ -56,7 +64,7 @@ def test_exported_snapshot_wire(check_wire, call, gateway):
         result = tool_fns(register_check_snapshot_tools, p)[tool](**arguments)
         assert result["committed"] is True
     assert result["status"] == "success"
-    assert [h for h, _ in wire] == [method.replace("_", "-").upper(), "UPDATE"]
+    assert [h for h, _ in wire] == [method.replace("_", "-").upper(), "UPDATE"] + (["GET-CHECK-MATERIAL-SNAPSHOTS"] if material_read else [])
     wire[0][1].pop("version", None)
     assert wire[0][1] == call["kwargs"]
 
@@ -68,19 +76,27 @@ def test_sdk_unavailable_snapshot_is_an_error_without_commit(fake_provider, monk
 
     contract = pytest.importorskip("qtmodel.core.api_contract")
     header = call["method"].replace("_", "-").upper()
-    if header not in contract.UNAVAILABLE_HTTP_COMMANDS:
+    conditional = getattr(contract, "CAPABILITY_HTTP_COMMANDS", {}).get(header)
+    if header not in contract.UNAVAILABLE_HTTP_COMMANDS and conditional is None:
         pytest.skip("SDK does not mark this snapshot route unavailable")
     # Keep the real send_command guard: transport-mock tests above check payloads,
     # but alone cannot prove that the desktop route is available.
-    connect = Mock(side_effect=AssertionError("Unexpected connection for an unavailable route"))
+    connect = Mock(side_effect=None if conditional else AssertionError("Unexpected connection for an unavailable route"))
     monkeypatch.setattr(QtServer, "_ensure_connection", connect)
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
+    post = Mock(side_effect=AssertionError("Unsupported desktop must not receive a write"))
+    monkeypatch.setattr(QtServer, "_post", post)
     fake_provider._cdb = qtmodel.cdb
     functions = tool_fns(register_api_gateway_tools, fake_provider)
     with pytest.raises(ToolError, match="API_NOT_OPEN"):
         functions["call_qtmodel_api"](
             api_object="cdb", method=call["method"], kwargs=copy.deepcopy(call["kwargs"]),
         )
-    connect.assert_not_called()
+    if conditional:
+        connect.assert_called_once()
+    else:
+        connect.assert_not_called()
+    post.assert_not_called()
     assert fake_provider._mdb.calls == []
 
 
@@ -215,6 +231,7 @@ def test_stirrup_snapshot_rejects_partial_legacy_definition(fake_provider):
 def test_material_snapshot_preserves_zero_false_and_extended_properties(fake_provider):
     definition = copy.deepcopy(next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_material"))
     definition["parameters"]["future_property"] = {"enabled": False, "points": [[0, 0], [1.5, 2]]}
+    fake_provider._cdb.get_check_material_snapshots = Mock(return_value=[definition])
     tool_fns(register_check_snapshot_tools, fake_provider)["manage_check_material"](request={"action": "set", "definition": definition})
     assert fake_provider._cdb.last("set_check_material")[2]["definition"] == definition
     assert definition["elastic_modulus"] == 30000000000.0
@@ -309,6 +326,7 @@ def test_model_snapshots_commit_before_named_concrete_import_and_solve(fake_prov
     fns = tool_fns(register_check_snapshot_tools, p)
     fns["set_section_reinforcement"](definition=SECTION)
     material = next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_material")
+    p._cdb.get_check_material_snapshots = lambda: [committed["set_check_material"]["definition"]]
     case = next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_case")
     fns["manage_check_material"](request={"action": "set", "definition": material})
     fns["manage_check_case_definition"](request={"action": "set", "definition": case})

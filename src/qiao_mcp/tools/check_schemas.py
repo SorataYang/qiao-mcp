@@ -58,6 +58,10 @@ class CheckSnapshotResult(ObjectResult):
     message: str = Field(description="What was committed; no lossless CSAN readback or engineering validation is implied.")
 
 
+class CheckMaterialSnapshotResult(CheckSnapshotResult):
+    data: dict[str, JsonValue] = Field(description="Verified base-model override state: index, overridden, and full definition or null after reset.")
+
+
 class CheckStirrupDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
     StirrupTypeId: SnapshotId = Field(description="Target stirrup ID; pass original_id separately when renumbering.")

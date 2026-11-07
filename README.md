@@ -179,7 +179,11 @@ keeps a family, `[]` clears it, and stirrup ID `0` means unassigned. These are
 separate from the legacy current-CSAN stirrup tools.
 
 `manage_check_material` sets a full exported override or resets an explicit ID
-to its base material. `manage_check_case_definition` sets/removes concrete,
+to its base material. With desktop capability `check_material_snapshot=1`, it
+commits once and verifies the full override or its removal through the dedicated
+base-model getter. Inspect readback failures before retrying a write; see
+[check-material snapshots](docs/check-material-snapshots.md).
+`manage_check_case_definition` sets/removes concrete,
 seismic and strengthening model definitions with native enum values. The existing
 `run_concrete_check` imports the named concrete case after these commits; it does
 not run seismic or strengthening checks. Preserve the complete exported material

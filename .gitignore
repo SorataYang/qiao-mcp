@@ -226,4 +226,5 @@ docs/*
 !docs/tool-catalog.md
 !docs/analysis-jobs.md
 !docs/planned-lanes.md
+!docs/check-material-snapshots.md
 !docs/tool-audit-remediation.md
