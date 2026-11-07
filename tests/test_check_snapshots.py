@@ -44,12 +44,17 @@ def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
     getter = None if gateway else {
         "set_check_material": "get_check_material_snapshots", "remove_check_material": "get_check_material_snapshots",
         "set_check_case": "get_check_case_snapshots", "remove_check_case_snapshot": "get_check_case_snapshots",
+        "set_check_stirrup": "get_model_stirrups",
     }.get(method)
     if getter:
         if not callable(getattr(p._cdb, getter, None)):
             pytest.skip(f"SDK lacks {getter}")
         def read_snapshot():
             wire.append((getter.replace("_", "-").upper(), None))
+            if method == "set_check_stirrup":
+                submitted = any(h == "SET-CHECK-STIRRUP" for h, _ in wire)
+                before = [{**kwargs["definition"], "StirrupTypeId": kwargs["original_id"]}] if kwargs.get("original_id") else []
+                return {"definitions": [kwargs["definition"]] if submitted else before, "shear": [], "torsion": []}
             return [kwargs["definition"]] if method.startswith("set_") else []
         monkeypatch.setattr(p._cdb, getter, read_snapshot)
     if gateway:
@@ -67,9 +72,11 @@ def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
         result = tool_fns(register_check_snapshot_tools, p)[tool](**arguments)
         assert result["committed"] is True
     assert result["status"] == "success"
-    assert [h for h, _ in wire] == [method.replace("_", "-").upper(), "UPDATE"] + ([getter.replace("_", "-").upper()] if getter else [])
-    wire[0][1].pop("version", None)
-    assert wire[0][1] == call["kwargs"]
+    first_read = ["GET-MODEL-STIRRUPS"] if getter == "get_model_stirrups" else []
+    assert [h for h, _ in wire] == first_read + [method.replace("_", "-").upper(), "UPDATE"] + ([getter.replace("_", "-").upper()] if getter else [])
+    sent = wire[len(first_read)][1]
+    sent.pop("version", None)
+    assert sent == call["kwargs"]
 
 
 @pytest.mark.parametrize("call", SNAPSHOT_CALLS)
@@ -219,6 +226,10 @@ def test_invalid_assignments_fail_before_guard(fake_provider, assignment):
 def test_stirrup_rename_passes_explicit_original_id_without_unit_conversion(fake_provider):
     definition = copy.deepcopy(next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_stirrup"))
     definition["StirrupTypeId"] = 8
+    fake_provider._cdb.get_model_stirrups = Mock(side_effect=[
+        {"definitions": [{**definition, "StirrupTypeId": 1}], "shear": [], "torsion": []},
+        {"definitions": [definition], "shear": [], "torsion": []},
+    ])
     tool_fns(register_check_snapshot_tools, fake_provider)["set_check_stirrup_snapshot"](definition=definition, original_id=1)
     assert fake_provider._cdb.last("set_check_stirrup")[2] == {"definition": definition, "original_id": 1}
     assert definition["StirrupType"] == 0

@@ -11,6 +11,7 @@ from qiao_mcp.tools.check_schemas import (
     CheckMaterialSnapshotResult,
     CheckSnapshotResult,
     CheckStirrupDefinition,
+    CheckStirrupSnapshotResult,
     ElementStirrupsDefinition,
     SectionReinforcementDefinition,
     SnapshotId,
@@ -101,15 +102,19 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
     @mcp.tool()
     def set_check_stirrup_snapshot(
         definition: CheckStirrupDefinition, original_id: SnapshotId | None = None,
-    ) -> CheckSnapshotResult:
+    ) -> CheckStirrupSnapshotResult:
         """Set a complete base-model stirrup snapshot (完整设置箍筋快照).
 
         Retain exported field capitalization, stored dimensions and zero-based
         model enums. These differ from legacy check-stirrup tool arguments.
         When changing an ID, provide original_id so QiaoTong migrates element
         references; no source ID is inferred. Requires model-write permission.
-        Requires an SDK/bridge exposing the snapshot route. qtmodel 2.9.3
-        rejects this historical route with API_NOT_OPEN before sending it.
+        Requires cdb.get_model_stirrups and desktop check_stirrup_snapshot=1.
+        Diameter is stored in mm; spacing/core diameter in m. Read the full base
+        state, commit once, then verify all nine fields and every element
+        reference, including unaffected definitions and zero/unassigned values.
+        If readback fails after commit, do not repeat the write. Inspect
+        cdb.get_model_stirrups through call_qtmodel_api; it reads the base model.
 
         Args:
             definition: Complete UI stirrup snapshot, including inactive fields.
@@ -120,8 +125,12 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
             spec = CheckStirrupDefinition.model_validate(definition)
         except ValueError as exc:
             raise ToolInputError(f"Invalid stirrup snapshot (箍筋快照不完整或无效): {exc}") from exc
-        return _commit_snapshot(provider, "set_check_stirrup", "Stirrup snapshot committed (箍筋快照已提交)",
-                                definition=spec.model_dump(mode="json"), original_id=original_id)
+        try:
+            data = provider.write_check_stirrup_snapshot(definition=spec.model_dump(mode="json"), original_id=original_id)
+            return CheckStirrupSnapshotResult(status="success", committed=True, data=data,
+                message="Stirrup definition and element references verified (已核对箍筋完整定义及单元引用)")
+        except Exception as exc:
+            raise ToolError(f"Error writing model stirrup (写入基础模型箍筋失败): {exc}") from exc
 
     @mcp.tool()
     def set_element_stirrups(request: ElementStirrupsDefinition) -> CheckSnapshotResult:

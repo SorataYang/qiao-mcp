@@ -66,17 +66,27 @@ class CheckCaseSnapshotResult(CheckSnapshotResult):
     data: dict[str, JsonValue] = Field(description="Verified base-model case: family, index, exists, and full definition or null after removal.")
 
 
+class CheckStirrupSnapshotResult(CheckSnapshotResult):
+    data: dict[str, JsonValue] = Field(description="Verified complete base-model stirrup definitions and shear/torsion references after committing.")
+
+
 class CheckStirrupDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
     StirrupTypeId: SnapshotId = Field(description="Target stirrup ID; pass original_id separately when renumbering.")
     StirrupTypeName: QueryName = Field(description="Complete stirrup name from the UI export.")
-    StirrupType: SnapshotInteger = Field(description="Native model enum (exports use 0 for ordinary stirrups); not the legacy tool's one-based selector.")
+    StirrupType: SnapshotInteger = Field(le=1, description="Native model enum: 0 ordinary, 1 spiral; not the legacy tool's one-based selector.")
     ReinforcementTypeId: SnapshotId = Field(description="Referenced reinforcement material ID.")
     LimbsNumber: SnapshotInteger = Field(description="Stored number of ordinary stirrup limbs; retain inactive fields too.")
     LoopsNumber: SnapshotInteger = Field(description="Stored spiral loop count; zero is valid for the inactive ordinary-stirrup field.")
     StirrupDiameter: SnapshotPositive = Field(description="Exported stirrup diameter; preserve storage units (e.g. 12.0), without a global length conversion.")
     StirrupSpacing: SnapshotPositive = Field(description="Exported stirrup spacing; preserve storage units (e.g. 0.1).")
     CoreDiameter: SnapshotNonnegative = Field(description="Exported spiral core diameter; zero is valid when unused.")
+
+    @model_validator(mode="after")
+    def spiral_requires_active_parameters(self):
+        if self.StirrupType == 1 and (self.LoopsNumber == 0 or self.CoreDiameter == 0):
+            raise ValueError("Spiral stirrups require positive loop count and core diameter")
+        return self
 
 
 ShearStirrupRow = tuple[SnapshotId, SnapshotInteger, SnapshotInteger, SnapshotInteger, SnapshotInteger]

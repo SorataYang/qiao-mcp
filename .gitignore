@@ -228,4 +228,5 @@ docs/*
 !docs/planned-lanes.md
 !docs/check-material-snapshots.md
 !docs/check-case-snapshots.md
+!docs/check-stirrup-snapshots.md
 !docs/tool-audit-remediation.md

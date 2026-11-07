@@ -983,6 +983,56 @@ class QtModelProvider(BridgeProvider):
                     f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
                 ) from exc
 
+    def _parse_model_stirrups(self, value: Any) -> dict:
+        from qiao_mcp.tools.check_schemas import CheckStirrupDefinition, ElementStirrupsDefinition
+
+        state = self._parse(value)
+        if not isinstance(state, dict) or state.keys() != {"definitions", "shear", "torsion"}:
+            raise ValueError("No complete base-model stirrup state")
+        if not isinstance(state["definitions"], list) or any(
+            not isinstance(state[family], list) for family in ("shear", "torsion")
+        ):
+            raise ValueError("Stirrup definitions and reference families must be lists")
+        definitions = [CheckStirrupDefinition.model_validate(item).model_dump(mode="json") for item in state["definitions"]]
+        if len({item["StirrupTypeId"] for item in definitions}) != len(definitions):
+            raise ValueError("Duplicate stirrup definition ID")
+        rows = ElementStirrupsDefinition.model_validate({key: state[key] for key in ("shear", "torsion")}).model_dump(mode="json")
+        validated = {"definitions": definitions, **rows}
+        if not self._equal_snapshot_value(state, validated):
+            raise ValueError("Stirrup readback contains coerced values")
+        return {"definitions": sorted(definitions, key=lambda item: item["StirrupTypeId"]),
+                **{key: sorted(rows[key], key=lambda row: row[0]) for key in ("shear", "torsion")}}
+
+    def write_check_stirrup_snapshot(self, **kwargs: Any) -> dict:
+        method = "set_check_stirrup"
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_model_stirrups", {})
+            before = self._parse_model_stirrups(read())
+            definition = kwargs["definition"]
+            source = kwargs.get("original_id") or definition["StirrupTypeId"]
+            if kwargs.get("original_id") is not None and not any(
+                item["StirrupTypeId"] == source for item in before["definitions"]
+            ):
+                raise ValueError("original_id does not identify an existing stirrup")
+            expected = {"definitions": sorted(
+                [item for item in before["definitions"] if item["StirrupTypeId"] != source] + [definition],
+                key=lambda item: item["StirrupTypeId"],
+            ), **{key: [[row[0], *[definition["StirrupTypeId"] if ref == source else ref for ref in row[1:]]]
+                       for row in before[key]] for key in ("shear", "torsion")}}
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                actual = self._parse_model_stirrups(read())
+                if not self._equal_snapshot_value(actual, expected):
+                    raise ValueError("Stirrup definition or element references differ from the requested change")
+                return actual
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_model_stirrups through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
     def _resolve_api_object(self, api_object: str):
         obj = {"mdb": self._mdb, "odb": self._odb, "cdb": self._cdb}.get(api_object)
         if obj is None:
@@ -1039,7 +1089,7 @@ class QtModelProvider(BridgeProvider):
         elif api_object == "cdb":
             if method in self._API_CDB_MODEL_WRITES:
                 operation = "model_write"
-            elif method in {"get_check_material_snapshots", "get_check_case_snapshots"}:
+            elif method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups"}:
                 operation = "model_read"
             else:
                 operation = "check_run" if method.startswith(("solve", "run", "do_")) else "check_write"
