@@ -16,7 +16,7 @@ from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.envelope import ToolError, register_tools_with_envelope
 from qiao_mcp.tools.international_load import register_international_load_tools
 
-CALLS = json.loads((Path(__file__).parent / "fixtures/international_definitions.json").read_text())["calls"]
+CALLS = json.loads((Path(__file__).parent / "fixtures/international_definitions.json").read_text(encoding="utf-8"))["calls"]
 CASE_CALLS = [c for c in CALLS if c["method"] in {"add_international_live_load_case", "update_international_live_load_case"}]
 LANE_CALLS = [c for c in CALLS if c["method"].endswith("planned_lane_line")]
 

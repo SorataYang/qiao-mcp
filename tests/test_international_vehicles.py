@@ -15,7 +15,7 @@ from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.envelope import ToolError, register_tools_with_envelope
 from qiao_mcp.tools.international_load import register_international_load_tools
 
-FIXTURE = json.loads((Path(__file__).parent / "fixtures/international_definitions.json").read_text())
+FIXTURE = json.loads((Path(__file__).parent / "fixtures/international_definitions.json").read_text(encoding="utf-8"))
 VEHICLE_CALLS = [c for c in FIXTURE["calls"] if c["method"] in {"add_international_vehicle", "update_international_vehicle"}]
 # Active fields from the upstream field documentation, independent of our models.
 FIELDS = {

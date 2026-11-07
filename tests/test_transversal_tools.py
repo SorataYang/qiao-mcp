@@ -13,7 +13,7 @@ from qiao_mcp.registration import OperationServer as MCPServer
 from qiao_mcp.tools.envelope import ToolError, register_tools_with_envelope
 from qiao_mcp.tools.transversal import register_transversal_tools
 
-FIXTURE = json.loads((Path(__file__).parent / "fixtures/transversal_definitions.json").read_text())
+FIXTURE = json.loads((Path(__file__).parent / "fixtures/transversal_definitions.json").read_text(encoding="utf-8"))
 DEFINITIONS = FIXTURE["definitions"]
 
 

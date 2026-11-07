@@ -89,7 +89,7 @@ def test_transversal_prompt_references_registered_tools(fake_provider):
 
 def test_definitions_flow_through_actual_ids_and_explicit_analysis(fake_provider):
     p = fake_provider
-    fixture = json.loads((Path(__file__).parent / "fixtures/transversal_definitions.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/transversal_definitions.json").read_text(encoding="utf-8"))
     definitions = {}
     actual_ids = {"vehicle": 93, "lane": 187, "case": 52}
     state = ready_model_state()

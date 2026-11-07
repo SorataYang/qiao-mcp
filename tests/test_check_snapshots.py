@@ -16,7 +16,7 @@ from qiao_mcp.tools.check_snapshots import register_check_snapshot_tools
 from qiao_mcp.tools.checking import register_checking_tools
 from qiao_mcp.tools.envelope import ToolError, register_tools_with_envelope
 
-CALLS = json.loads((Path(__file__).parent / "fixtures/check_snapshots.json").read_text())["calls"]
+CALLS = json.loads((Path(__file__).parent / "fixtures/check_snapshots.json").read_text(encoding="utf-8"))["calls"]
 SNAPSHOT_CALLS = [item for item in CALLS if item["method"] in {
     "set_section_reinforcement", "remove_section_reinforcement_by_name", "set_check_stirrup", "set_element_stirrups",
     "set_check_material", "remove_check_material", "set_check_case", "remove_check_case_snapshot",

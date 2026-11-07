@@ -13,7 +13,7 @@ from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.checking import register_checking_tools
 from qiao_mcp.tools.envelope import ToolError
 
-CALLS = json.loads((Path(__file__).parent / "fixtures/upstream_model_commands.json").read_text())["calls"]
+CALLS = json.loads((Path(__file__).parent / "fixtures/upstream_model_commands.json").read_text(encoding="utf-8"))["calls"]
 
 
 def supported_or_rejected(p, calls, method, kwargs):
