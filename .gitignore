@@ -229,4 +229,5 @@ docs/*
 !docs/check-material-snapshots.md
 !docs/check-case-snapshots.md
 !docs/check-stirrup-snapshots.md
+!docs/section-reinforcement-snapshots.md
 !docs/tool-audit-remediation.md

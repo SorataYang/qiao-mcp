@@ -46,12 +46,20 @@ def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
         "set_check_case": "get_check_case_snapshots", "remove_check_case_snapshot": "get_check_case_snapshots",
         "set_check_stirrup": "get_model_stirrups",
         "set_element_stirrups": "get_model_stirrups",
+        "set_section_reinforcement": "get_section_reinforcement_snapshots",
+        "remove_section_reinforcement_by_name": "get_section_reinforcement_snapshots",
     }.get(method)
     if getter:
         if not callable(getattr(p._cdb, getter, None)):
             pytest.skip(f"SDK lacks {getter}")
         def read_snapshot():
             wire.append((getter.replace("_", "-").upper(), None))
+            if method in {"set_section_reinforcement", "remove_section_reinforcement_by_name"}:
+                submitted = any(h == method.replace("_", "-").upper() for h, _ in wire)
+                if method == "set_section_reinforcement":
+                    return [kwargs["definition"]] if submitted else []
+                name = kwargs["section_id_name"]
+                return [] if submitted else [{**SECTION, "section_id_name": name, "section_reference_id": int(name.removeprefix("G").split("-")[0])}]
             if method == "set_check_stirrup":
                 submitted = any(h == "SET-CHECK-STIRRUP" for h, _ in wire)
                 before = [{**kwargs["definition"], "StirrupTypeId": kwargs["original_id"]}] if kwargs.get("original_id") else []
@@ -77,7 +85,7 @@ def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
         result = tool_fns(register_check_snapshot_tools, p)[tool](**arguments)
         assert result["committed"] is True
     assert result["status"] == "success"
-    first_read = ["GET-MODEL-STIRRUPS"] if getter == "get_model_stirrups" else []
+    first_read = [getter.replace("_", "-").upper()] if getter in {"get_model_stirrups", "get_section_reinforcement_snapshots"} else []
     assert [h for h, _ in wire] == first_read + [method.replace("_", "-").upper(), "UPDATE"] + ([getter.replace("_", "-").upper()] if getter else [])
     sent = wire[len(first_read)][1]
     sent.pop("version", None)
@@ -120,19 +128,28 @@ def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, mo
     from qtmodel.core.qt_server import QtServer
 
     contract = pytest.importorskip("qtmodel.core.api_contract")
-    if "SET-SECTION-REINFORCEMENT" not in contract.UNAVAILABLE_HTTP_COMMANDS:
+    conditional = getattr(contract, "CAPABILITY_HTTP_COMMANDS", {}).get("SET-SECTION-REINFORCEMENT")
+    if "SET-SECTION-REINFORCEMENT" not in contract.UNAVAILABLE_HTTP_COMMANDS and conditional is None:
         pytest.skip("SDK does not mark this snapshot route unavailable")
-    connect = Mock(side_effect=AssertionError("Unexpected connection for an unavailable route"))
+    connect = Mock(side_effect=None if conditional else AssertionError("Unexpected connection for an unavailable route"))
     monkeypatch.setattr(QtServer, "_ensure_connection", connect)
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
+    post = Mock(side_effect=AssertionError("Unsupported desktop must not receive a write"))
+    monkeypatch.setattr(QtServer, "_post", post)
     fake_provider._cdb = qtmodel.cdb
     functions = tool_fns(register_check_snapshot_tools, fake_provider)
     with pytest.raises(ToolError, match="API_NOT_OPEN"):
         functions["set_section_reinforcement"](definition=SECTION)
-    connect.assert_not_called()
+    if conditional:
+        connect.assert_called_once()
+    else:
+        connect.assert_not_called()
+    post.assert_not_called()
     assert fake_provider._mdb.calls == []
 
 
 def test_inactive_parameters_and_bar_points_are_preserved(fake_provider):
+    fake_provider._cdb.get_section_reinforcement_snapshots = Mock(side_effect=[[], [SECTION]])
     result = tool_fns(register_check_snapshot_tools, fake_provider)["set_section_reinforcement"](definition=SECTION)
     native = fake_provider._cdb.last("set_section_reinforcement")[2]["definition"]
     assert native == SECTION
@@ -169,6 +186,8 @@ def test_complete_snapshot_rejects_missing_fields(fake_provider, field):
 
 @pytest.mark.parametrize("identifier", ["1", "1-I", "1-J", "G7-2"])
 def test_complete_identifiers_use_by_name_endpoint(fake_provider, identifier):
+    before = {**SECTION, "section_id_name": identifier, "section_reference_id": int(identifier.removeprefix("G").split("-")[0])}
+    fake_provider._cdb.get_section_reinforcement_snapshots = Mock(side_effect=[[before], []])
     tool_fns(register_check_snapshot_tools, fake_provider)["remove_section_reinforcement"](section_id_name=identifier)
     assert fake_provider._cdb.calls == [("remove_section_reinforcement_by_name", (), {"section_id_name": identifier})]
     assert fake_provider._mdb.count("update_model") == 1
@@ -188,6 +207,7 @@ def test_snapshot_tools_require_model_permission(fake_provider, state):
 
 
 def test_snapshot_does_not_require_a_current_csan_case(fake_provider):
+    fake_provider._cdb.get_section_reinforcement_snapshots = Mock(side_effect=[[], [SECTION]])
     state = ready_model_state()
     state["model_state"]["capabilities"]["check_model"] = False
     fake_provider.get_model_state = lambda: state
@@ -348,6 +368,7 @@ def test_model_snapshots_commit_before_named_concrete_import_and_solve(fake_prov
     p._mdb.update_model = commit
     p._cdb.import_concrete_check_case = import_case
     p._cdb.solve_concrete_check = solve
+    p._cdb.get_section_reinforcement_snapshots = lambda: [committed["set_section_reinforcement"]["definition"]] if "set_section_reinforcement" in committed else []
     fns = tool_fns(register_check_snapshot_tools, p)
     fns["set_section_reinforcement"](definition=SECTION)
     material = next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_material")

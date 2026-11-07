@@ -1055,6 +1055,47 @@ class QtModelProvider(BridgeProvider):
                     f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
                 ) from exc
 
+    def _parse_section_reinforcements(self, value: Any) -> list[dict]:
+        from qiao_mcp.tools.check_schemas import SectionReinforcementDefinition
+
+        state = self._parse(value)
+        if not isinstance(state, list):
+            raise ValueError("No complete base-model section reinforcement list")
+        definitions = [SectionReinforcementDefinition.model_validate(item).model_dump(mode="json") for item in state]
+        if len({item["section_id_name"] for item in definitions}) != len(definitions):
+            raise ValueError("Duplicate section reinforcement identifier")
+        if not self._equal_snapshot_value(state, definitions):
+            raise ValueError("Section reinforcement readback contains coerced values")
+        return sorted(definitions, key=lambda item: item["section_id_name"])
+
+    def write_section_reinforcement_snapshot(self, action: str, **kwargs: Any) -> dict:
+        if action not in {"set", "remove"}:
+            raise ValueError("Unsupported section reinforcement action")
+        method = "set_section_reinforcement" if action == "set" else "remove_section_reinforcement_by_name"
+        name = kwargs["definition"]["section_id_name"] if action == "set" else kwargs["section_id_name"]
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_section_reinforcement_snapshots", {})
+            before = self._parse_section_reinforcements(read())
+            if action == "remove" and not any(item["section_id_name"] == name for item in before):
+                raise ValueError("The exact section reinforcement does not exist")
+            expected = [item for item in before if item["section_id_name"] != name]
+            if action == "set":
+                expected.append(kwargs["definition"])
+            expected.sort(key=lambda item: item["section_id_name"])
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                actual = self._parse_section_reinforcements(read())
+                if not self._equal_snapshot_value(actual, expected):
+                    raise ValueError("Section reinforcement or unaffected definitions differ from the requested change")
+                return {"section_id_name": name, "exists": action == "set", "definitions": actual}
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_section_reinforcement_snapshots through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
     def _resolve_api_object(self, api_object: str):
         obj = {"mdb": self._mdb, "odb": self._odb, "cdb": self._cdb}.get(api_object)
         if obj is None:
@@ -1111,7 +1152,7 @@ class QtModelProvider(BridgeProvider):
         elif api_object == "cdb":
             if method in self._API_CDB_MODEL_WRITES:
                 operation = "model_write"
-            elif method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups"}:
+            elif method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups", "get_section_reinforcement_snapshots"}:
                 operation = "model_read"
             else:
                 operation = "check_run" if method.startswith(("solve", "run", "do_")) else "check_write"

@@ -1,6 +1,7 @@
 """Base-model checking snapshots copied from QiaoTong exports, not CSAN guesses."""
 
 import math
+import re
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -31,26 +32,39 @@ SnapshotId = Annotated[SnapshotInteger, Field(gt=0)]
 SnapshotNumber = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 SnapshotNonnegative = Annotated[SnapshotNumber, Field(ge=0)]
 SnapshotPositive = Annotated[SnapshotNumber, Field(gt=0)]
+SnapshotBinaryEnum = Annotated[SnapshotInteger, Field(le=1)]
+# A compiled Python/ECMAScript-compatible pattern also rejects final newlines.
+# Rust's \z cannot be published in the MCP JSON Schema.
+SectionReinforcementId = Annotated[str, Field(strict=True, pattern=re.compile(r"^(?:[1-9][0-9]*(?:-[IJ])?|G[1-9][0-9]*-[1-9][0-9]*)(?![\s\S])"))]
 ReinforcementLayer = tuple[SnapshotPositive, SnapshotId, SnapshotNonnegative, SnapshotInteger, SnapshotNonnegative, SnapshotId]
-ReinforcementPart = tuple[SnapshotId, SnapshotInteger, SnapshotNumber, SnapshotNumber, SnapshotId, SnapshotPositive, SnapshotInteger, SnapshotNonnegative, SnapshotInteger, SnapshotNonnegative, SnapshotId]
+ReinforcementPart = tuple[SnapshotId, SnapshotBinaryEnum, SnapshotNumber, SnapshotNumber, SnapshotId, SnapshotPositive, SnapshotBinaryEnum, SnapshotNonnegative, SnapshotInteger, SnapshotNonnegative, SnapshotId]
 ReinforcementPoint = tuple[SnapshotNumber, SnapshotNumber, SnapshotPositive, SnapshotId]
 
 
 class SectionReinforcementDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    section_id_name: QueryName = Field(description="Complete exported section identifier, e.g. 1, 1-I, 1-J or G7-2; retain it verbatim.")
+    section_id_name: SectionReinforcementId = Field(description="Complete exported section identifier, e.g. 1, 1-I, 1-J or G7-2; retain it verbatim.")
     section_reference_id: SnapshotId = Field(description="Referenced section/group ID from the same exported snapshot.")
-    section_type: QueryName = Field(description="Native exported section type, e.g. Section; do not infer it from a legacy CSAN query.")
-    generation_method: SnapshotInteger = Field(description="Native model enum copied from the export; not the legacy reinforcement-tool selector.")
-    has_parameters: StrictBool = Field(description="Whether generated parameters are stored; false does not imply deleting the stored rows.")
+    section_type: QueryName = Field(description="Concrete native section type, e.g. RectSection, from the same model's getter/export; the desktop verifies it.")
+    generation_method: SnapshotInteger = Field(le=2, description="Native generation enum: 0 parameterized, 1 custom, 2 local parameterized custom. Actual points are preserved without regeneration.")
+    has_parameters: StrictBool = Field(description="Whether the global parameter object exists. false requires empty outer/inner rows, false flags and zero distribution enums; parts/points are independent.")
     has_outer: StrictBool = Field(description="Whether outer reinforcement is active; inactive rows are still preserved.")
     has_inner: StrictBool = Field(description="Whether inner reinforcement is active; inactive rows are still preserved.")
-    outer_type: SnapshotInteger = Field(description="Native outer distribution enum from the export, without index conversion.")
-    inner_type: SnapshotInteger = Field(description="Native inner distribution enum from the export, without index conversion.")
-    outer: list[ReinforcementLayer] = Field(description="Complete outer rows [diameter, material ID, spacing, count, layer edge distance, bars per bundle]; lengths use model units. [] clears rows.")
+    outer_type: SnapshotBinaryEnum = Field(description="Native outer distribution enum: 0 spacing, 1 count; retain inactive fields.")
+    inner_type: SnapshotBinaryEnum = Field(description="Native inner distribution enum: 0 spacing, 1 count; retain inactive fields.")
+    outer: list[ReinforcementLayer] = Field(description="Complete outer rows [diameter, material ID, spacing, count, layer edge distance, bars per bundle]; lengths in m. [] clears rows.")
     inner: list[ReinforcementLayer] = Field(description="Complete inner rows in the same six-field layout; [] clears rows.")
-    parts: list[ReinforcementPart] = Field(description="Complete rows [baseline ID, direction enum, first offset, last offset, material ID, diameter, distribution enum, spacing, count, edge distance, bars per bundle]; lengths use model units.")
-    points: list[ReinforcementPoint] = Field(description="Complete actual bar points [X, Y, diameter, material ID] in model units; [] clears points.")
+    parts: list[ReinforcementPart] = Field(description="Complete rows [baseline ID, direction enum, first offset, last offset, material ID, diameter, distribution enum, spacing, count, edge distance, bars per bundle]; lengths in m, direction 0 inner/1 outer.")
+    points: list[ReinforcementPoint] = Field(description="Complete actual bar points [X, Y, diameter, material ID] in m; [] clears points.")
+
+    @model_validator(mode="after")
+    def consistent_identity_and_parameter_presence(self):
+        components = self.section_id_name.removeprefix("G").split("-")
+        if int(components[0]) != self.section_reference_id or any(int(value) > 2147483647 for value in components if value.isdigit()):
+            raise ValueError("Section identifier and reference must match within 32-bit IDs")
+        if not self.has_parameters and (self.has_outer or self.has_inner or self.outer_type or self.inner_type or self.outer or self.inner):
+            raise ValueError("Absent global parameters require empty outer/inner data; parts/points remain independent")
+        return self
 
 
 class CheckSnapshotResult(ObjectResult):
@@ -68,6 +82,10 @@ class CheckCaseSnapshotResult(CheckSnapshotResult):
 
 class CheckStirrupSnapshotResult(CheckSnapshotResult):
     data: dict[str, JsonValue] = Field(description="Verified complete base-model stirrup definitions and shear/torsion references after committing.")
+
+
+class SectionReinforcementSnapshotResult(CheckSnapshotResult):
+    data: dict[str, JsonValue] = Field(description="Verified section_id_name, exists and all complete base-model reinforcement definitions after committing.")
 
 
 class CheckStirrupDefinition(BaseModel):
