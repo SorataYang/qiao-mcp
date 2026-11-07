@@ -184,7 +184,8 @@ Please proceed step by step, explaining each action and its engineering rational
 9. **Analyze**: Call `run_analysis` explicitly and check successful completion.
 10. **Review Stage Results**: Use `get_analysis_results` with the required stage.
     `switch_display_stage` selects the modeling view by name;
-    `change_construct_stage` selects the results view by index. Neither computes results.
+    `change_construct_stage` selects the display by index in preprocessing and
+    rejects solving/postprocessing. Neither computes results or selects a result query.
 
 For temperature loads select uniform element temperature (`add_system_temperature`),
 linear gradient (`add_gradient_temperature`), code-based section parameters

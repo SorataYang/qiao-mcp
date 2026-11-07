@@ -330,7 +330,7 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         To keep a stage and deactivate its structures, boundaries or loads, use
         update_construction_stage with delete_structures, delete_boundaries or
         delete_loads. To change only the displayed stage, use switch_display_stage
-        for the model view or change_construct_stage for the results view.
+        by stage name or change_construct_stage by index in preprocessing.
 
         Writes stage definitions, refreshes the model and returns a confirmation.
         It does not rerun analysis or verify the validity of existing results.
@@ -448,12 +448,12 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
 
         When to use vs. change_construct_stage: this one takes the stage NAME
         and drives the modelling view (mdb). change_construct_stage takes an
-        integer stage INDEX and drives the results/post-processing view (odb) —
-        use that when stepping through stages to read results.
+        integer stage INDEX and requires preprocessing, despite being under odb.
+        Query computed stage results with get_analysis_results.
 
         (纯显示操作：切换软件显示的阶段并刷新视图，不重新求解、不改变结果；阶段须已存在。
         选型：本工具收阶段"名"、作用于建模视图(mdb)；change_construct_stage 收阶段"号"、
-        作用于结果/后处理视图(odb)，逐阶段读结果时用它。)
+        同样要求前处理；读取计算结果使用 get_analysis_results。)
 
         Args:
             stage_name: Name of the stage to display, must already exist

@@ -475,7 +475,8 @@ TOOL_DOMAINS = (
         - set_view_angle, set_render, display_ids, activate_structure and
           reset_display control camera, shading, labels and visible entities.
         - switch_display_stage selects a modeling stage by name;
-          change_construct_stage selects a results stage by integer index.
+          change_construct_stage selects the displayed stage by integer index
+          in preprocessing; it rejects solving and postprocessing.
         - save_model_screenshot captures the view; plot_analysis_result draws a
           selected solved component. Use query_results for numerical values.
         - set_unit changes display units; tool input units remain as documented.

@@ -379,21 +379,21 @@ def register_visualization_tools(mcp: MCPServer, provider: BridgeProvider):
     @mcp.tool()
     def change_construct_stage(stage: int = 0) -> str:
         """
-        Change the construction stage of the results view, BY INDEX
-        (按阶段号切换结果视图的施工阶段).
+        Select the displayed construction stage BY INDEX in preprocessing
+        (在前处理按阶段号切换当前窗口显示的施工阶段).
 
-        Display-only: it changes which stage the current window shows and does
-        NOT re-run the analysis. Use it to step through stages when reading
-        results or taking screenshots.
+        Requires an open model in preprocessing, although the SDK method is
+        under odb. Solving and postprocessing are rejected. This changes only
+        the display; it does not start analysis, delete results, or switch the
+        application into preprocessing. Use get_analysis_results to query
+        computed stage results.
 
-        When to use vs. switch_display_stage: this one takes an integer stage
-        INDEX and drives the results/post-processing view (odb).
-        switch_display_stage takes the stage NAME and drives the modelling view
-        (mdb). The index here is not a name — passing a string fails.
+        switch_display_stage selects the modeling display by stage NAME;
+        this tool selects it by integer INDEX. Passing a stage name fails.
 
-        (纯显示操作：切换当前窗口显示的阶段，不重新求解；逐阶段读结果或截图时用它。
-        选型：本工具收阶段"号"、作用于结果/后处理视图(odb)；switch_display_stage 收阶段
-        "名"、作用于建模视图(mdb)。此处只接受整数，传字符串阶段名会失败。)
+        (须已打开模型且处于前处理；求解中和后处理拒绝执行。只切换显示，不重新求解、
+        不删除结果、不自动切换处理状态。switch_display_stage 按阶段名选择，本工具
+        按整数阶段号选择；查询计算结果使用 get_analysis_results。)
 
         Args:
             stage: Stage number — 0 = the base model (not the completed-bridge
