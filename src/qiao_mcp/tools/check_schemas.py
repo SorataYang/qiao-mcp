@@ -62,6 +62,10 @@ class CheckMaterialSnapshotResult(CheckSnapshotResult):
     data: dict[str, JsonValue] = Field(description="Verified base-model override state: index, overridden, and full definition or null after reset.")
 
 
+class CheckCaseSnapshotResult(CheckSnapshotResult):
+    data: dict[str, JsonValue] = Field(description="Verified base-model case: family, index, exists, and full definition or null after removal.")
+
+
 class CheckStirrupDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
     StirrupTypeId: SnapshotId = Field(description="Target stirrup ID; pass original_id separately when renumbering.")
@@ -143,11 +147,11 @@ class CheckCaseDefinition(BaseModel):
     standard: SnapshotInteger = Field(description="Native zero-based model standard enum; not the legacy setup tool's selector.")
     structure_type: SnapshotInteger = Field(description="Native zero-based structure-type enum from the export.")
     group_names: list[QueryName] = Field(description="Complete referenced structure-group names; no implicit selection of all groups.")
-    component_force_type: SnapshotInteger = Field(description="Native concrete force-component selection enum; retain its stored value for other families too.")
-    force_components: tuple[StrictBool, StrictBool, StrictBool, StrictBool, StrictBool, StrictBool] = Field(description="Six force-component flags in the exported native order; do not reorder or infer them.")
-    calculation_setting: SnapshotInteger = Field(description="Stored concrete calculation-setting enum/flags; retained in the full snapshot for every family.")
-    seismic_import_type: SnapshotInteger = Field(description="Stored seismic import mode; retain its exported value even for other families.")
-    strengthening_method: SnapshotInteger = Field(description="Stored strengthening method; retain its exported value even for other families.")
+    component_force_type: SnapshotInteger = Field(description="Native concrete force-component selection enum; other families require the exported compatibility value 0.")
+    force_components: tuple[StrictBool, StrictBool, StrictBool, StrictBool, StrictBool, StrictBool] = Field(description="Six concrete force-component flags in native order; other families require the exported compatibility value of six true flags.")
+    calculation_setting: SnapshotInteger = Field(description="Native concrete calculation-setting enum; other families require the exported compatibility value 0.")
+    seismic_import_type: SnapshotInteger = Field(description="Native seismic import mode; other families require the exported compatibility value 0.")
+    strengthening_method: SnapshotInteger = Field(description="Native strengthening method; other families require the exported compatibility value 0.")
 
 
 class SetCheckCase(BaseModel):

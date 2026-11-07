@@ -952,6 +952,37 @@ class QtModelProvider(BridgeProvider):
                     f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
                 ) from exc
 
+    def write_check_case_snapshot(self, action: str, **kwargs: Any) -> dict:
+        if action not in {"set", "remove"}:
+            raise ValueError("Unsupported check case action")
+        method = "set_check_case" if action == "set" else "remove_check_case_snapshot"
+        target = kwargs["definition"] if action == "set" else kwargs
+        family, index = target["family"], target["index"]
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_check_case_snapshots", {})
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                records = self._parse(read())
+                if not isinstance(records, list) or any(
+                    not isinstance(item, dict) or item.get("family") not in {"concrete", "seismic", "strengthening"}
+                    or type(item.get("index")) is not int or item["index"] < 1 for item in records
+                ):
+                    raise ValueError("No valid check-case snapshot list")
+                matches = [item for item in records if item["family"] == family and item["index"] == index]
+                if action == "set":
+                    if len(matches) != 1 or not self._equal_snapshot_value(matches[0], kwargs["definition"]):
+                        raise ValueError("Check case readback differs from the full definition")
+                elif matches:
+                    raise ValueError("Check case still exists after removal")
+                return {"family": family, "index": index, "exists": action == "set", "definition": matches[0] if matches else None}
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_check_case_snapshots through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
     def _resolve_api_object(self, api_object: str):
         obj = {"mdb": self._mdb, "odb": self._odb, "cdb": self._cdb}.get(api_object)
         if obj is None:
@@ -1008,7 +1039,7 @@ class QtModelProvider(BridgeProvider):
         elif api_object == "cdb":
             if method in self._API_CDB_MODEL_WRITES:
                 operation = "model_write"
-            elif method == "get_check_material_snapshots":
+            elif method in {"get_check_material_snapshots", "get_check_case_snapshots"}:
                 operation = "model_read"
             else:
                 operation = "check_run" if method.startswith(("solve", "run", "do_")) else "check_write"

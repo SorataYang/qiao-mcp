@@ -6,6 +6,7 @@ from pydantic import TypeAdapter
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.tools.check_schemas import (
     CheckCaseRequest,
+    CheckCaseSnapshotResult,
     CheckMaterialRequest,
     CheckMaterialSnapshotResult,
     CheckSnapshotResult,
@@ -63,17 +64,22 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
             raise ToolError(f"Error writing model check material (写入基础模型检算材料失败): {exc}") from exc
 
     @mcp.tool()
-    def manage_check_case_definition(request: CheckCaseRequest) -> CheckSnapshotResult:
+    def manage_check_case_definition(request: CheckCaseRequest) -> CheckCaseSnapshotResult:
         """Set/remove a complete base-model check case (完整设置或删除检算工况).
 
         Supports concrete, seismic and strengthening definitions. Native enums
-        start at zero and all exported fields must be retained, including inactive
-        family fields. Removing a case invalidates its corresponding check file.
+        start at zero and all exported fields must be retained. Fields not stored
+        by a family require their documented compatibility defaults (0 or six
+        true flags); other values are rejected. Updating/removing a case
+        invalidates its corresponding check file, including both names on rename.
         This does not import or solve a current CSAN case. For concrete only, use
         run_concrete_check after committing; it imports the named model case first.
         No seismic/strengthening solver is promised by that concrete tool.
-        Requires an SDK/bridge exposing the snapshot route. qtmodel 2.9.3
-        rejects this historical route with API_NOT_OPEN before sending it.
+        Requires cdb.get_check_case_snapshots and desktop capability
+        check_case_snapshot=1. Commit once, then verify the full definition or
+        absence of the removed family/ID. A failed readback after commit must not
+        be retried as a write. Inspect cdb.get_check_case_snapshots through
+        call_qtmodel_api; this getter reads the base model, not the current CSAN.
 
         Args:
             request: action=set plus full definition, or action=remove plus
@@ -83,11 +89,14 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
             spec = _CASE_ADAPTER.validate_python(request)
         except ValueError as exc:
             raise ToolInputError(f"Invalid check-case snapshot request (检算工况请求无效): {exc}") from exc
-        if spec.action == "set":
-            return _commit_snapshot(provider, "set_check_case", "Check case snapshot committed (检算工况快照已提交)",
-                                    definition=spec.definition.model_dump(mode="json"))
-        return _commit_snapshot(provider, "remove_check_case_snapshot", "Check case deletion committed (检算工况删除已提交)",
-                                family=spec.family, index=spec.index)
+        try:
+            kwargs = ({"definition": spec.definition.model_dump(mode="json")} if spec.action == "set"
+                      else {"family": spec.family, "index": spec.index})
+            data = provider.write_check_case_snapshot(spec.action, **kwargs)
+            return CheckCaseSnapshotResult(status="success", committed=True, data=data,
+                message="Check case state verified (已核对基础模型检算工况状态)")
+        except Exception as exc:
+            raise ToolError(f"Error writing model check case (写入基础模型检算工况失败): {exc}") from exc
 
     @mcp.tool()
     def set_check_stirrup_snapshot(
