@@ -225,4 +225,5 @@ AGENTS.md
 docs/*
 !docs/tool-catalog.md
 !docs/analysis-jobs.md
+!docs/planned-lanes.md
 !docs/tool-audit-remediation.md

@@ -169,15 +169,20 @@ def test_nested_factors_reject_unknown_null_and_nonfinite_fields_before_guard(fa
 
 
 @pytest.mark.parametrize("action", ["add", "update"])
-def test_planned_lane_export_uses_dedicated_endpoint_and_one_commit(qtmodel_wire, action):
+def test_planned_lane_export_uses_dedicated_endpoint_and_one_commit(qtmodel_wire, monkeypatch, action):
     p, calls = qtmodel_wire
-    if not callable(getattr(p._mdb, f"{action}_planned_lane_line", None)):
+    if not callable(getattr(p._mdb, "get_planned_lane_lines", None)):
         pytest.skip("Installed qtmodel lacks planned-lane operations")
     request = lane_request(action)
+    record = {k: v for k, v in request.items() if k not in {"action", "new_name"}}
+    record["name"] = request.get("new_name") or request["name"]
+    def read():
+        calls.append(("GET-PLANNED-LANE-LINES", None))
+        return [record]
+    monkeypatch.setattr(p._mdb, "get_planned_lane_lines", read)
     result = tool_fns(register_international_load_tools, p)["set_planned_lane"](request=request)
-    assert result["committed"] is True and "data" not in result
-    assert "export/UI" in result["message"]
-    assert [h for h, _ in calls] == [f"{action.upper()}-PLANNED-LANE-LINE", "UPDATE"]
+    assert result == {"status": "success", "committed": True, "data": record}
+    assert [h for h, _ in calls] == [f"{action.upper()}-PLANNED-LANE-LINE", "UPDATE", "GET-PLANNED-LANE-LINES"]
     calls[0][1].pop("version", None)
     assert calls[0][1] == {k: v for k, v in request.items() if k != "action"}
 
@@ -187,28 +192,70 @@ def test_sdk_unavailable_planned_lane_is_not_committed(fake_provider, monkeypatc
     import qtmodel
     from qtmodel.core.qt_server import QtServer
 
-    contract = pytest.importorskip("qtmodel.core.api_contract")
-    if f"{action.upper()}-PLANNED-LANE-LINE" not in contract.UNAVAILABLE_HTTP_COMMANDS:
-        pytest.skip("SDK does not mark planned-lane routes unavailable")
-    connect = Mock(side_effect=AssertionError("Unexpected connection for an unavailable route"))
+    if not callable(getattr(qtmodel.mdb, "get_planned_lane_lines", None)):
+        pytest.skip("SDK lacks the complete planned-lane contract")
+    connect = Mock()
     monkeypatch.setattr(QtServer, "_ensure_connection", connect)
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
+    post = Mock(side_effect=AssertionError("Must not send to an unsupported desktop"))
+    monkeypatch.setattr(QtServer, "_post", post)
     # Use real send_command so its API_NOT_OPEN guard is exercised.
     fake_provider._mdb = qtmodel.mdb
     functions = tool_fns(register_international_load_tools, fake_provider)
     with pytest.raises(ToolError, match="API_NOT_OPEN"):
         functions["set_planned_lane"](request=lane_request(action))
-    connect.assert_not_called()
+    connect.assert_called_once()
+    post.assert_not_called()
 
 
-def test_planned_lane_update_keeps_name_and_zero_values(qtmodel_wire):
+def test_planned_lane_update_keeps_name_and_zero_values(qtmodel_wire, monkeypatch):
     p, calls = qtmodel_wire
-    if not callable(getattr(p._mdb, "update_planned_lane_line", None)):
+    if not callable(getattr(p._mdb, "get_planned_lane_lines", None)):
         pytest.skip("Installed qtmodel lacks planned-lane operations")
     request = {**lane_request("update"), "vehicle_number": 0, "offset": 0, "direction": 0}
     del request["new_name"]
+    monkeypatch.setattr(p._mdb, "get_planned_lane_lines", lambda: [{k: v for k, v in request.items() if k != "action"}])
     tool_fns(register_international_load_tools, p)["set_planned_lane"](request=request)
     assert calls[0][1]["new_name"] == ""
     assert calls[0][1]["vehicle_number"] == calls[0][1]["offset"] == calls[0][1]["direction"] == 0
+
+
+@pytest.mark.parametrize("patch", [{"lane_width": 99}, {"vehicle_number": True}, {"direction": 0}, {"offset": 0}, {"tandem_name": "wrong"}])
+def test_planned_lane_mismatched_readback_is_reported_after_one_commit(fake_provider, patch):
+    request = lane_request()
+    record = {k: v for k, v in request.items() if k != "action"}
+    fake_provider._mdb.get_planned_lane_lines = Mock(return_value=[{**record, **patch}])
+    with pytest.raises(ToolError, match="was committed, but readback failed"):
+        tool_fns(register_international_load_tools, fake_provider)["set_planned_lane"](request=request)
+    assert fake_provider._mdb.count("add_planned_lane_line") == 1
+    assert fake_provider._mdb.count("update_model") == 1
+
+
+@pytest.mark.parametrize("records", [None, {}, [], [{"name": "wrong"}]])
+def test_planned_lane_invalid_readback_never_replays_write(fake_provider, records):
+    fake_provider._mdb.get_planned_lane_lines = Mock(return_value=records)
+    with pytest.raises(ToolError, match="Do not repeat the write"):
+        tool_fns(register_international_load_tools, fake_provider)["set_planned_lane"](request=lane_request())
+    assert fake_provider._mdb.count("add_planned_lane_line") == 1
+    assert fake_provider._mdb.count("update_model") == 1
+
+
+def test_planned_lane_missing_getter_rejects_before_write(fake_provider):
+    writer, commit = Mock(), Mock()
+    fake_provider._mdb = SimpleNamespace(add_planned_lane_line=writer, update_model=commit)
+    with pytest.raises(ToolError, match="does not support"):
+        tool_fns(register_international_load_tools, fake_provider)["set_planned_lane"](request=lane_request())
+    writer.assert_not_called()
+    commit.assert_not_called()
+
+
+def test_planned_lane_can_be_read_independently_by_name(fake_provider):
+    record = {k: v for k, v in lane_request().items() if k != "action"}
+    fake_provider._mdb.get_planned_lane_lines = Mock(return_value=[record])
+    read = tool_fns(register_international_load_tools, fake_provider)["get_international_live_load_data"]
+    assert read(kind="planned_lanes", name=record["name"])["data"] == [record]
+    with pytest.raises(ToolError, match="selected by name"):
+        read(kind="planned_lanes", index=1)
 
 
 @pytest.mark.parametrize("patch", [

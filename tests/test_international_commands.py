@@ -93,14 +93,18 @@ def test_sdk_api_not_open_still_blocks_the_request(fake_provider, monkeypatch):
     import qtmodel
     from qtmodel.core.qt_server import QtServer
 
+    if not callable(getattr(qtmodel.mdb, "get_planned_lane_lines", None)):
+        pytest.skip("SDK lacks the complete planned-lane contract")
     calls = []
     monkeypatch.setattr(QtServer, "_ensure_connection", lambda: calls.append("connection"))
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
+    monkeypatch.setattr(QtServer, "_post", lambda *args: calls.append("write"))
     fake_provider._mdb = qtmodel.mdb
     with pytest.raises(NotImplementedError, match="API_NOT_OPEN"):
         fake_provider.set_planned_lane("add", {
             "name": "规划车道", "influence_name": "影响面", "tandem_name": "纵列", "lane_width": 3.5,
         })
-    assert calls == []
+    assert calls == ["connection"]
 
 
 def test_case_nonfinite_factor_is_rejected_during_serialization(qtmodel_wire):

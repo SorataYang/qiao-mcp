@@ -747,6 +747,7 @@ class QtModelProvider(BridgeProvider):
     _INTERNATIONAL_QUERIES = {
         "vehicles": "get_international_vehicles",
         "cases": "get_international_live_load_cases",
+        "planned_lanes": "get_planned_lane_lines",
     }
 
     def get_international_live_load_data(self, kind: str) -> list[dict]:
@@ -803,7 +804,7 @@ class QtModelProvider(BridgeProvider):
             f"add_international_{source}_vehicle", dict(options), "vehicles", expected_standard="EN1991",
         )
 
-    def set_planned_lane(self, action: str, definition: dict[str, Any]) -> Any:
+    def set_planned_lane(self, action: str, definition: dict[str, Any]) -> dict:
         if action not in {"add", "update"}:
             raise ValueError("Unsupported planned lane action")
         kwargs = dict(definition)
@@ -811,7 +812,33 @@ class QtModelProvider(BridgeProvider):
             raise ValueError("new_name is only valid for update")
         method = f"{action}_planned_lane_line"
         fn = self._validated_method("mdb", method, kwargs)
-        return self._execute_model_command(fn, method, kwargs)
+        self._validated_method("mdb", self._INTERNATIONAL_QUERIES["planned_lanes"], {})
+        self._execute_model_command(fn, method, kwargs)
+        expected = {**kwargs, "name": kwargs.get("new_name") or kwargs["name"]}
+        expected.pop("new_name", None)
+        for field in ("vehicle_number", "offset", "direction"):
+            expected.setdefault(field, 0)
+        try:
+            records = self.get_international_live_load_data("planned_lanes")
+            matches = [item for item in records if item.get("name") == expected["name"]]
+            if len(matches) != 1:
+                raise ValueError("Cannot resolve a unique planned lane (无法确认唯一优化车道)")
+            actual = matches[0]
+            for field, value in expected.items():
+                native = actual.get(field)
+                valid_type = type(native) is type(value) or (
+                    type(native) in (int, float) and type(value) in (int, float)
+                    and field in {"offset", "lane_width"}
+                )
+                if not valid_type or native != value:
+                    raise ValueError(f"Planned lane readback differs at {field} (优化车道读回不一致)")
+            return actual
+        except Exception as exc:
+            raise RuntimeError(
+                f"{method} was committed, but readback failed. Do not repeat the write; "
+                "use get_international_live_load_data(kind='planned_lanes') "
+                f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+            ) from exc
 
     def set_international_live_load_case(self, action: str, standard: str, definition: dict[str, Any]) -> dict:
         if action not in {"add", "update"} or standard not in {"AASHTO", "BS", "EN1991"}:
@@ -829,7 +856,7 @@ class QtModelProvider(BridgeProvider):
             matches = [item for item in records if item.get("name") == name]
             if len(matches) != 1 or matches[0].get("standard") != standard:
                 raise ValueError(f"No unique {standard} vehicle named {name!r} (请先核对车辆名称及规范)")
-        # No lane/plane query exists. The command's server-side validation checks
+        # The command's authoritative server-side validation checks
         # those references without inventing local definitions or silently fixing them.
         return self._commit_international_definition(method, kwargs, "cases")
 

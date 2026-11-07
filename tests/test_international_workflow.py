@@ -90,6 +90,7 @@ def test_definition_commit_references_explicit_solve_and_full_result_name(fake_p
     p._mdb.add_international_live_load_case = write_case
     p._mdb.get_international_vehicles = lambda: list(records["vehicles"].values())
     p._mdb.get_international_live_load_cases = lambda: list(records["cases"].values())
+    p._mdb.get_planned_lane_lines = lambda: list(records["planned"].values())
     p._mdb.update_operation_stage_setting = write_settings
     p._mdb.do_solve = solve
     mcp = MCPServer("international-flow")
@@ -111,7 +112,7 @@ def test_definition_commit_references_explicit_solve_and_full_result_name(fake_p
         "action": "add", "name": "车道", "influence_name": "影响面", "tandem_name": "纵列",
         "lane_width": 3.5, "vehicle_number": 2, "offset": -1.5, "direction": 1,
     })
-    assert lane["committed"] and "data" not in lane
+    assert lane["committed"] and lane["data"] == records["planned"]["车道"]
     case = fns["set_international_live_load_case"](request={
         "action": "add", "name": "国际工况", "standard": standard, "influence_plane": "影响面", "span": 0,
         "sub_cases": [{"vehicle_name": vehicle["data"]["name"], "lane_names": ["车道"], "optimized": True}],
