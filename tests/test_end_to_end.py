@@ -1,42 +1,60 @@
 """端到端集成测试：建模 → 求解 → 查询结果。
 
-需要桥通软件运行并设置 QIAOTONG_HTTP_URL 环境变量。
-跳过条件：qtmodel 未安装或桥通软件未启动。
+默认不连接桌面。实机运行须显式设置 QIAO_MCP_RUN_LIVE_TESTS=1、
+QIAOTONG_HTTP_URL 和 QIAO_MCP_TEST_PROCESS_ID，且指定进程不能已打开模型。
+模型保存到 pytest 的独立临时目录，保留求解结果供检查。
 """
 
+
+import os
+from pathlib import Path
 
 import pytest
 
 
 @pytest.fixture
-def skip_if_unavailable():
-    """跳过测试，如果 qtmodel 不可用或桥通软件未运行。"""
-    try:
-        import qtmodel
-    except ImportError:
-        pytest.skip("qtmodel not installed")
+def skip_if_unavailable(tmp_path):
+    """只在显式指定的空白测试进程建模；默认回归不触发服务发现。"""
+    if os.environ.get("QIAO_MCP_RUN_LIVE_TESTS") != "1":
+        pytest.skip("Set QIAO_MCP_RUN_LIVE_TESTS=1 for an isolated desktop test")
+    url = os.environ.get("QIAOTONG_HTTP_URL", "").strip()
+    process_id = os.environ.get("QIAO_MCP_TEST_PROCESS_ID", "")
+    if not url or not process_id.isdecimal() or int(process_id) <= 0:
+        pytest.fail("Live tests require QIAOTONG_HTTP_URL and QIAO_MCP_TEST_PROCESS_ID")
 
-    # 检查连接
-    try:
-        from qtmodel.core.qt_server import QtServer
-        probe = getattr(QtServer, "get_connection_status", None)
-        if probe:
-            status = probe()
-            if status.get("status") != "connected":
-                pytest.skip(f"QiaoTong not connected: {status.get('message', 'unknown')}")
-        else:
-            # qtmodel < 2.6：尝试访问 mdb 触发连接
-            _ = qtmodel.mdb
-    except Exception as e:
-        pytest.skip(f"QiaoTong connection failed: {e}")
+    import qtmodel
+    from qtmodel.core.qt_server import QtServer
+
+    status = QtServer.get_connection_status()
+    server = status.get("server") or {}
+    assert status.get("connected"), status
+    assert server.get("process_id") == int(process_id), "Discovery reached a different desktop process"
+    assert (server.get("server_path") or "").rstrip("/") == url.rstrip("/"), "Discovery changed the requested endpoint"
+    assert server.get("model_instance_guard") == 1, "Live tests require the desktop instance guard"
+    state = server.get("model_state") or {}
+    assert state.get("model_opened") is False, "Refusing to replace an existing desktop model"
+
+    qtmodel.mdb.initial()
+    created = QtServer.get_connection_status()["server"]
+    assert created["process_id"] == int(process_id)
+    instance = created["model_state"]["model_instance_id"]
+    assert instance
+    model_path = tmp_path / "simple-beam.bfmd"
+    assert not model_path.exists()
+    qtmodel.mdb.save_file(str(model_path))
+    assert model_path.is_file(), "The desktop did not save the isolated test model"
+    saved_path = QtServer.send_command(header="GET-PROJECT-PATH")
+    assert Path(saved_path).resolve() == model_path.resolve()
+    assert QtServer.get_connection_status()["server"]["model_state"]["model_instance_id"] == instance
+    with QtServer.require_model_instance(instance):
+        yield
 
 
 def test_simple_beam_solve_and_query(skip_if_unavailable):
     """简支梁：创建节点/单元 → 设置边界/荷载 → 求解 → 查询位移和内力。"""
     import qtmodel
 
-    # 1. 初始化
-    qtmodel.mdb.initial()
+    # 1. fixture 已在指定空白进程创建并保存独立模型。
 
     # 2. 创建节点（20m 跨，3个节点）
     qtmodel.mdb.add_nodes(
