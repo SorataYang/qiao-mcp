@@ -467,6 +467,9 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
             mode: Mode number for modal results (振型阶数)
             stage_id: For boundary forces: positive=construction stage,
                 0=construction envelope, negative=operation (正数施工阶段，0包络，负数运营)
+                For cable_element_length: positive=construction stage; negative=
+                configured completed-bridge stage, which need not be the last.
+                Cable length has no envelope: stage_id=0 is rejected.
             result_kind: For elastic_link_force / constraint_equation_force:
                 construction-stage component 1=total, 2=prestress, 3=creep/shrinkage,
                 4=dead load; ignored by other kinds (施工阶段分量：合计/预应力/收缩徐变/恒载)
@@ -477,8 +480,12 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                 Missing native components are unavailable, not zero-valued results.
             increment_type: For elastic_link_force / constraint_equation_force /
                 cable_element_length: 1=total, 2=increment. Operation-stage cable
-                length returns only the completed-bridge value; other kinds ignore
-                this flag (1全量、2增量；运营阶段索长仅返回成桥值)
+                length requires 1 and returns the completed-bridge total; use a
+                positive stage_id for increments. A first-stage cable increment
+                equals its total; later native increments contain length changes
+                with zero geometry fields. Missing requested cable IDs are rejected,
+                never substituted or silently omitted. Other kinds ignore this flag
+                (1全量、2增量；运营索长只接受全量，不提供施工包络).
             limit: Max items per page (单页条数上限)
             offset: Pagination offset (翻页偏移)
         """

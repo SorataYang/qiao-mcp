@@ -1,5 +1,7 @@
 """合并查询工具行为测试：kind 分发、分页限流、必填参数校验。"""
 
+from unittest.mock import Mock
+
 import pytest
 from conftest import tool_fns, tool_text
 
@@ -101,6 +103,32 @@ def test_special_results_modal_dispatch(fake_provider, monkeypatch):
     fns = _fns(fake_provider)
     text = tool_text(fns["get_special_results"](kind="vibration_modal", mode=2))
     assert "1.23" in text
+
+
+@pytest.mark.parametrize("stage,increment", [(1, 1), (2, 2), (-2, 1)])
+def test_cable_length_keeps_selectors_and_native_values(fake_provider, stage, increment):
+    rows = [{"element_id": 9, "unstressed_length": -0.003125,
+             "cos_a_xi": 0.0, "cos_a_yi": 0.0, "cos_a_zi": 0.0,
+             "cos_a_xj": 0.0, "cos_a_yj": 0.0, "cos_a_zj": 0.0,
+             "dx": 0.0, "dy": 0.0, "dz": 0.0}]
+    fake_provider._odb.get_cable_element_length = Mock(return_value=rows)
+    result = _fns(fake_provider)["get_special_results"](
+        kind="cable_element_length", ids=[9], stage_id=stage, increment_type=increment)
+    fake_provider._odb.get_cable_element_length.assert_called_once_with([9], stage, increment)
+    assert result["data"] == rows
+    assert result["source"]["selectors"]["stage_id"] == stage
+    assert result["source"]["selectors"]["increment_type"] == increment
+    assert fake_provider._mdb.calls == []
+
+
+@pytest.mark.parametrize("stage,increment", [(0, 1), (-1, 2), (99, 1)])
+def test_cable_length_backend_rejection_is_not_retried_or_replaced(fake_provider, stage, increment):
+    fake_provider._odb.get_cable_element_length = Mock(side_effect=RuntimeError("Native cable result unavailable"))
+    with pytest.raises(ToolError, match="Native cable result unavailable"):
+        _fns(fake_provider)["get_special_results"](
+            kind="cable_element_length", ids=[9], stage_id=stage, increment_type=increment)
+    fake_provider._odb.get_cable_element_length.assert_called_once_with([9], stage, increment)
+    assert fake_provider._mdb.calls == []
 
 
 # ── qtmodel 2.8 概览接口（mdb_model_overview / get_structure_group_summaries）──
