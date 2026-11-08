@@ -10,10 +10,18 @@ FIELDS = {"reaction_calc_type": 0, "reaction_track": True, "reaction_concurrent"
           "reaction_track_groups": ["支座"], "reaction_concurrent_groups": ["控制支座"]}
 
 
-def test_discovery_and_exact_sdk_payload(qtmodel_wire):
+def test_discovery_and_exact_sdk_payload(qtmodel_wire, legacy_qtmodel):
     provider, requests = qtmodel_wire
     tools = tool_fns(register_api_gateway_tools, provider)
     discovery = tool_text(tools["list_qtmodel_api"](api_object="mdb", pattern="update_live_load_setting"))
+    if legacy_qtmodel:
+        assert "update_live_load_setting" in discovery
+        for field in ("reaction_concurrent", "reaction_track_groups", "reaction_concurrent_groups"):
+            assert field not in discovery
+        with pytest.raises(ToolError, match="Arguments do not match .*unexpected keyword argument 'reaction_concurrent'"):
+            tools["call_qtmodel_api"](api_object="mdb", method="update_live_load_setting", kwargs=FIELDS)
+        assert requests == []
+        return
     for field in FIELDS:
         assert field in discovery
     tools["call_qtmodel_api"](api_object="mdb", method="update_live_load_setting", kwargs=FIELDS)

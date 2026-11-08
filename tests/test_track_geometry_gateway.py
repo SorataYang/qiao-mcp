@@ -10,10 +10,18 @@ DEFINITION = {"do_analysis": False, "node_stride": 1, "user_node_range": False,
               "time_step": 0, "mass_factor": 0.0, "stiff_factor": 0.0, "gamma": 0.0, "beta": 0.0}
 
 
-def test_discovery_complete_write_and_read_without_commit(qtmodel_wire):
+def test_discovery_complete_write_and_read_without_commit(qtmodel_wire, legacy_qtmodel):
     provider, requests = qtmodel_wire
     tools = tool_fns(register_api_gateway_tools, provider)
     discovery = tool_text(tools["list_qtmodel_api"](api_object="mdb", pattern="track_geometry_setting"))
+    if legacy_qtmodel:
+        for method in ("set_track_geometry_setting", "get_track_geometry_setting"):
+            assert method not in {item["method"] for item in provider.list_api_methods("mdb")}
+            with pytest.raises(ToolError, match=f"mdb has no method '{method}'"):
+                tools["call_qtmodel_api"](api_object="mdb", method=method,
+                                          kwargs={"definition": DEFINITION} if method.startswith("set_") else {})
+        assert requests == []
+        return
     assert "set_track_geometry_setting" in discovery and "get_track_geometry_setting" in discovery
     tools["call_qtmodel_api"](api_object="mdb", method="set_track_geometry_setting", kwargs={"definition": DEFINITION})
     assert [header for header, _ in requests] == ["SET-TRACK-GEOMETRY-SETTING", "UPDATE"]

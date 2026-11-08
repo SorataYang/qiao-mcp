@@ -11,7 +11,7 @@ from qiao_mcp.tools.international_load import register_international_load_tools
 @pytest.mark.parametrize("action", ["add", "update"])
 @pytest.mark.parametrize("kind,axles", [(1, [[111205.5, 1.2192], [111205.5, -1]]),
                                        (2, [[35585.76, 4.2672], [142343.04, 9.144], [142343.04, -1]])])
-def test_standard_vehicle_terminal_marker_reaches_the_sdk(fake_provider, monkeypatch, action, kind, axles):
+def test_standard_vehicle_terminal_marker_reaches_the_sdk(fake_provider, monkeypatch, legacy_qtmodel, action, kind, axles):
     import qtmodel
     from qtmodel.core.qt_server import QtServer
 
@@ -21,8 +21,15 @@ def test_standard_vehicle_terminal_marker_reaches_the_sdk(fake_provider, monkeyp
                 json.dumps([record]) if header == "GET-INTERNATIONAL-VEHICLES" else "")
     monkeypatch.setattr(QtServer, "send_command", send)
     fake_provider._mdb = qtmodel.mdb
-    result = tool_fns(register_international_load_tools, fake_provider)["set_international_vehicle"](
-        request={"action": action, **record})
+    write = tool_fns(register_international_load_tools, fake_provider)["set_international_vehicle"]
+    if legacy_qtmodel:
+        # The published SDK rejects the native terminal marker. No value repair,
+        # write, commit or successful capability claim is allowed in this case.
+        with pytest.raises(ToolError, match="轴列间距不能为负数$"):
+            write(request={"action": action, **record})
+        send.assert_not_called()
+        return
+    result = write(request={"action": action, **record})
     assert result == {"status": "success", "committed": True, "data": record}
     assert send.call_args_list[0].kwargs["header"] == f"{action.upper()}-INTERNATIONAL-VEHICLE"
     assert json.loads(send.call_args_list[0].kwargs["command"])["load_items"] == axles

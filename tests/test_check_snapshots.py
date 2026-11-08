@@ -123,7 +123,7 @@ def test_sdk_unavailable_snapshot_is_an_error_without_commit(fake_provider, monk
     assert fake_provider._mdb.calls == []
 
 
-def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, monkeypatch):
+def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, monkeypatch, legacy_qtmodel):
     import qtmodel
     from qtmodel.core.qt_server import QtServer
 
@@ -138,6 +138,15 @@ def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, mo
     monkeypatch.setattr(QtServer, "_post", post)
     fake_provider._cdb = qtmodel.cdb
     functions = tool_fns(register_check_snapshot_tools, fake_provider)
+    if legacy_qtmodel:
+        assert not callable(getattr(qtmodel.cdb, "get_section_reinforcement_snapshots", None))
+        with pytest.raises(ToolError, match=r"Installed qtmodel does not support cdb\.get_section_reinforcement_snapshots"):
+            functions["set_section_reinforcement"](definition=SECTION)
+        connect.assert_not_called()
+        post.assert_not_called()
+        assert fake_provider._mdb.calls == []
+        return
+    assert callable(getattr(qtmodel.cdb, "get_section_reinforcement_snapshots", None))
     with pytest.raises(ToolError, match="API_NOT_OPEN"):
         functions["set_section_reinforcement"](definition=SECTION)
     if conditional:

@@ -104,6 +104,24 @@ def qtmodel_wire(fake_provider, monkeypatch):
     return fake_provider, requests
 
 
+@pytest.fixture(scope="session")
+def legacy_qtmodel():
+    """2.9.3 must reject new contracts; 2.9.5+ must retain the full wire contract.
+
+    Branch on the known release, never on a missing method: removing a method
+    from the development SDK must fail the success assertions, not skip them.
+    """
+    from importlib.metadata import version
+
+    from packaging.version import Version
+
+    installed = Version(version("qtmodel"))
+    assert installed == Version("2.9.3") or installed >= Version("2.9.5"), (
+        f"Unreviewed qtmodel test contract: {installed}"
+    )
+    return installed == Version("2.9.3")
+
+
 def tool_fns(register, provider, wrap=True):
     """注册工具到临时 MCPServer 实例并返回 {工具名: 可调用函数}。
 
