@@ -275,6 +275,12 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         explicitly solve before querying concurrent results. Older desktops
         are rejected by the SDK when these extended selections are requested.
 
+        set_track_geometry_setting replaces a complete native configuration
+        dictionary and commits once; get_track_geometry_setting reads it without
+        a commit. Both require track_geometry_setting=1. Preserve inactive fields
+        and legacy zero values exactly; a successful configuration write is not
+        a solve or validation of track-geometry engineering results.
+
         On supporting source builds, get_mass_factor/get_stiffness_factor use
         None for all definitions and [] for none. Their update methods preserve
         omitted fields; supplying element_ids/group_names replaces the selection.
