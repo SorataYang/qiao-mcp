@@ -457,16 +457,21 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                 "constraint_equation_force" (约束方程内力, 需 ids),
                 "cable_element_length" (索单元无应力长度, 需 ids)
             ids: Element/link IDs (单元/连接编号)
-            case_name: Load case name (荷载工况名)
+            case_name: Load case name (荷载工况名). Boundary forces accept full
+                result names such as ST:运营:边界; a name without its result prefix
+                must be unique. Preserve colons within the actual case name.
             node_id: Node ID for concurrent reactions (并发反力节点号)
             mode: Mode number for modal results (振型阶数)
-            stage_id: Construction stage (施工阶段号, -1=运营)
+            stage_id: For boundary forces: positive=construction stage,
+                0=construction envelope, negative=operation (正数施工阶段，0包络，负数运营)
             result_kind: For elastic_link_force / constraint_equation_force:
                 construction-stage component 1=total, 2=prestress, 3=creep/shrinkage,
                 4=dead load; ignored by other kinds (施工阶段分量：合计/预应力/收缩徐变/恒载)
             envelop_type: For elastic_link_force / constraint_equation_force:
                 1=maximum, 2=minimum; ignored by other kinds
                 (连接/约束方程力的包络：1最大、2最小，其他种类不使用)
+                Boundary envelopes require result_kind=1 and increment_type=1.
+                Missing native components are unavailable, not zero-valued results.
             increment_type: For elastic_link_force / constraint_equation_force /
                 cable_element_length: 1=total, 2=increment. Operation-stage cable
                 length returns only the completed-bridge value; other kinds ignore
