@@ -131,6 +131,27 @@ def test_cable_length_backend_rejection_is_not_retried_or_replaced(fake_provider
     assert fake_provider._mdb.calls == []
 
 
+def test_concurrent_force_preserves_native_components_and_selection(fake_provider):
+    rows = [{"element_id": 9, "force_i": {"Fx": -3.125, "Fy": 1.0, "Fz": 2.0,
+             "Mx": 4.0, "My": 5.0, "Mz": 6.0}, "force_j": {"Fx": 7.0, "Fy": 8.0,
+             "Fz": 9.0, "Mx": 10.0, "My": 11.0, "Mz": 12.0}}]
+    name = "SM:并发:诊断_Mz最小"
+    fake_provider._odb.get_concurrent_force = Mock(return_value=rows)
+    result = _fns(fake_provider)["get_special_results"](kind="concurrent_force", ids=[9], case_name=name)
+    fake_provider._odb.get_concurrent_force.assert_called_once_with([9], name)
+    assert result["data"] == rows
+    assert result["source"]["selectors"]["case_name"] == name
+    assert fake_provider._mdb.calls == []
+
+
+def test_concurrent_force_rejection_is_not_retried_with_fewer_ids(fake_provider):
+    fake_provider._odb.get_concurrent_force = Mock(side_effect=RuntimeError("Native concurrent result missing"))
+    with pytest.raises(ToolError, match="Native concurrent result missing"):
+        _fns(fake_provider)["get_special_results"](kind="concurrent_force", ids=[9, 999], case_name="SM:诊断_Fx最大")
+    fake_provider._odb.get_concurrent_force.assert_called_once_with([9, 999], "SM:诊断_Fx最大")
+    assert fake_provider._mdb.calls == []
+
+
 # ── qtmodel 2.8 概览接口（mdb_model_overview / get_structure_group_summaries）──
 
 

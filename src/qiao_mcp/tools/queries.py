@@ -452,7 +452,9 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                 "period_vibration" (周期与振型汇总), "buckling_eigenvalue" (屈曲特征值),
                 "self_concurrent_reaction" (自并发反力, 需 node_id + case_name),
                 "all_concurrent_reaction" (全并发反力, 需 node_id + case_name),
-                "concurrent_force" (并发内力, 需 ids + case_name),
+                "concurrent_force" (单元自身并发内力, 需 ids + 完整 case_name;
+                each element uses its own controlling extreme, not a shared
+                loading position; all requested IDs require native results),
                 "elastic_link_force" (弹性连接内力, 需 ids),
                 "constraint_equation_force" (约束方程内力, 需 ids),
                 "cable_element_length" (索单元无应力长度, 需 ids)
