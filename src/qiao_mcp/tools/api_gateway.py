@@ -267,6 +267,14 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         only call them when that change is intended.
         （板厚批量操作不接受区间字符串；重置会删除分析设置，整理板厚会更改编号。）
 
+        update_live_load_setting replaces the complete live-load calculation
+        settings. With live_load_tracking_settings=1, reaction_concurrent and
+        *_track_groups/reaction_concurrent_groups preserve native selections.
+        Full concurrent reactions require reaction calculation and tracking;
+        None/[] selects no tracking objects. Read back the analysis context and
+        explicitly solve before querying concurrent results. Older desktops
+        are rejected by the SDK when these extended selections are requested.
+
         On supporting source builds, get_mass_factor/get_stiffness_factor use
         None for all definitions and [] for none. Their update methods preserve
         omitted fields; supplying element_ids/group_names replaces the selection.
