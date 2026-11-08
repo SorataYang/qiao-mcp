@@ -281,6 +281,14 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         and legacy zero values exactly; a successful configuration write is not
         a solve or validation of track-geometry engineering results.
 
+        set_global_setting writes the complete persisted four-field dictionary:
+        node_number_optimization, solver_type, calculation_type and thread_count.
+        It requires global_setting_snapshot=1 and preserves automatic-mode counts
+        and inactive values without recalculation or clamping to this computer.
+        get_global_setting reads the explicit dictionary or None for an unset
+        configuration without committing. Use reset_global_setting to clear it.
+        The legacy update_global_setting keeps its CPU-dependent update semantics.
+
         On supporting source builds, get_mass_factor/get_stiffness_factor use
         None for all definitions and [] for none. Their update methods preserve
         omitted fields; supplying element_ids/group_names replaces the selection.
