@@ -64,8 +64,10 @@ def register_moving_load_tools(mcp: MCPServer, provider: BridgeProvider):
         use run_analysis separately to solve. It does not switch the displayed stage.
 
         Args:
-            final_stage: Exact final construction-stage name to inherit; an empty
-                string delegates stage selection to QiaoTong (最终施工阶段名).
+            final_stage: Exact existing construction-stage name to inherit (成桥阶段名).
+                Required when construction stages exist and do_analysis is true.
+                Empty is allowed only without construction stages or when analysis
+                is disabled; it does not select a stage automatically.
             static_load_cases: Complete ordinary static case names; [] disables (静力工况).
             sink_load_cases: Complete settlement case names; [] disables (沉降工况).
             live_load_cases: Complete longitudinal/influence-plane live-load case
