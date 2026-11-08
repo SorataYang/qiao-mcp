@@ -152,6 +152,28 @@ def test_concurrent_force_rejection_is_not_retried_with_fewer_ids(fake_provider)
     assert fake_provider._mdb.calls == []
 
 
+@pytest.mark.parametrize("kind,method", [
+    ("elastic_link_force", "get_elastic_link_force"),
+    ("constraint_equation_force", "get_constrain_equation_force"),
+])
+@pytest.mark.parametrize("stage,component,increment,envelope,name", [
+    (2, 2, 2, 0, ""), (2, 3, 1, 0, ""),
+    (0, 1, 1, 2, ""), (-1, 1, 1, 0, "ST:运营:边界"),
+])
+def test_boundary_force_rejection_preserves_every_id_without_retry(
+    fake_provider, kind, method, stage, component, increment, envelope, name,
+):
+    query = Mock(side_effect=RuntimeError("Native boundary result incomplete"))
+    setattr(fake_provider._odb, method, query)
+    with pytest.raises(ToolError, match="Native boundary result incomplete"):
+        _fns(fake_provider)["get_special_results"](
+            kind=kind, ids=[7, 99999], stage_id=stage, result_kind=component,
+            increment_type=increment, envelop_type=envelope, case_name=name,
+        )
+    query.assert_called_once_with([7, 99999], component, stage, envelope, increment, name)
+    assert fake_provider._mdb.calls == []
+
+
 # ── qtmodel 2.8 概览接口（mdb_model_overview / get_structure_group_summaries）──
 
 

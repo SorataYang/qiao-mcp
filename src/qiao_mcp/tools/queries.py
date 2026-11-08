@@ -480,6 +480,9 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                 (连接/约束方程力的包络：1最大、2最小，其他种类不使用)
                 Boundary envelopes require result_kind=1 and increment_type=1.
                 Missing native components are unavailable, not zero-valued results.
+                All boundary-force selections must have native rows for every
+                requested ID; missing IDs reject the whole query in construction,
+                envelope and operation results. IDs are never silently dropped.
             increment_type: For elastic_link_force / constraint_equation_force /
                 cable_element_length: 1=total, 2=increment. Operation-stage cable
                 length requires 1 and returns the completed-bridge total; use a
