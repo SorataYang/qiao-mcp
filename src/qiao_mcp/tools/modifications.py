@@ -822,7 +822,8 @@ def register_modification_tools(mcp: MCPServer, provider: BridgeProvider) -> Non
             raise ToolError(f"Error removing elements (删除单元失败): {e}") from e
 
     @mcp.tool()
-    def merge_nodes(ids: SelectedIds | None = None, tolerance: NonnegativeNumber = 1e-4) -> str:
+    def merge_nodes(ids: SelectedIds | None = None, tolerance: NonnegativeNumber = 1e-4,
+                    accept_warnings: StrictBool = False) -> str:
         """
         Merge nodes that are at (nearly) the same coordinates (合并重合节点).
 
@@ -851,15 +852,20 @@ def register_modification_tools(mcp: MCPServer, provider: BridgeProvider) -> Non
                  (省略或 None 检查全部节点；空串/空表无效)
             tolerance: Merge distance tolerance in model length units, default 0.0001
                        (合并容许误差，按模型长度单位，默认 0.0001)
+            accept_warnings: Explicitly allow overlapping nodal loads/supports after
+                reviewing their combined effect; default False rejects before mutation.
+                Requires an SDK and desktop with node_merge_confirmation support.
+                (核对荷载及支承叠加影响后才设 True；不放宽几何或坐标系检查。)
 
         Example:
             merge_nodes()  # Merge all overlapping nodes in the model
         """
         try:
+            options = {"accept_warnings": True} if accept_warnings else {}
             if ids is not None:
-                provider.merge_nodes(ids=ids, tolerance=tolerance)
+                provider.merge_nodes(ids=ids, tolerance=tolerance, **options)
             else:
-                provider.merge_nodes(tolerance=tolerance)
+                provider.merge_nodes(tolerance=tolerance, **options)
             provider.update_model()
             return f"Merge nodes completed (tolerance={tolerance}) (节点合并完成)"
         except ToolError:

@@ -2053,14 +2053,17 @@ class QtModelProvider(BridgeProvider):
             ids = self._validate_ids(ids, required=True)
         self._mdb.remove_elements(ids=ids, remove_free=True)
 
-    def merge_nodes(self, ids: Any = None, tolerance: float = 1e-4) -> None:
+    def merge_nodes(self, ids: Any = None, tolerance: float = 1e-4, *, accept_warnings: bool = False) -> None:
         self._require_available()
+        if type(accept_warnings) is not bool:
+            raise ValueError("accept_warnings 必须为布尔值")
+        options = self._optional_mdb_parameter("merge_nodes", "accept_warnings", True) if accept_warnings else {}
         if ids is not None:
             ids = self._validate_ids(ids)
         if ids is not None:
-            self._mdb.merge_nodes(ids=ids, tolerance=tolerance)
+            self._mdb.merge_nodes(ids=ids, tolerance=tolerance, **options)
         else:
-            self._mdb.merge_nodes(tolerance=tolerance)
+            self._mdb.merge_nodes(tolerance=tolerance, **options)
 
 
     def add_general_support(

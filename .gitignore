@@ -231,3 +231,4 @@ docs/*
 !docs/check-stirrup-snapshots.md
 !docs/section-reinforcement-snapshots.md
 !docs/tool-audit-remediation.md
+!docs/node-merge-confirmation.md
