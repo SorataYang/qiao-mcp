@@ -289,6 +289,16 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         configuration without committing. Use reset_global_setting to clear it.
         The legacy update_global_setting keeps its CPU-dependent update semantics.
 
+        set_construction_stage_setting/get_construction_stage_setting require
+        construction_stage_setting_snapshot=1. The complete definition preserves
+        cable stiffness ratio, master/slave analysis type and the construction
+        setting's own nonlinear parameters separately from the global setting.
+        Stage names match exactly, including numeric names; final-stage mode must
+        name the current last stage. An unset setting reads as None. SET retains
+        desktop operational/buckling coupling and resume invalidation, with one
+        guarded commit; GET is read-only. Reserved installation methods are not
+        supported, and configuration persistence is not solver validation.
+
         On supporting source builds, get_mass_factor/get_stiffness_factor use
         None for all definitions and [] for none. Their update methods preserve
         omitted fields; supplying element_ids/group_names replaces the selection.
