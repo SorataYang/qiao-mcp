@@ -460,7 +460,10 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
             case_name: Load case name (荷载工况名). Boundary forces accept full
                 result names such as ST:运营:边界; a name without its result prefix
                 must be unique. Preserve colons within the actual case name.
-            node_id: Node ID for concurrent reactions (并发反力节点号)
+            node_id: For self_concurrent_reaction, the queried support node.
+                For all_concurrent_reaction, the controlling support node;
+                returned rows retain each affected support node's own node_id
+                (完全并发请求指定控制节点，返回各支承节点的同时反力).
             mode: Mode number for modal results (振型阶数)
             stage_id: For boundary forces: positive=construction stage,
                 0=construction envelope, negative=operation (正数施工阶段，0包络，负数运营)
