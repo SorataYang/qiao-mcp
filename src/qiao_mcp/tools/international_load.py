@@ -32,6 +32,8 @@ def register_international_load_tools(mcp: MCPServer, provider: BridgeProvider) 
         use new-definition defaults, including on update; this is not a patch.
         Axles use [N, m] for AASHTO, [kN, m] for EN1991, and unscaled native BS export
         values (the SDK does not specify the BS axle-force unit). r is a percent.
+        AASHTO standard vehicles use native defaults for []; explicit axles replace
+        them. Only standard TDM/HS20 may retain the last axle's native -1 marker.
         Query results retain inactive native fields; select this standard's fields
         for this typed tool, or use the gateway for an unchanged full native snapshot.
         Commits once and reads the exact name back to return its actual ID.

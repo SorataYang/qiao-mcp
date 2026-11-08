@@ -105,7 +105,16 @@ class AashtoVehicleWrite(InternationalIndexedWrite):
     vehicle_type: Annotated[Literal[0, 1, 2], BeforeValidator(_integer_number)] = Field(description="0 HL93TRK, 1 HL93TDM, 2 HS20FTG.")
     definition_mode: DefinitionMode = Field(description="1 standard definition, 2 user definition. This is a complete replacement in either mode.")
     parameters: AashtoParameters = Field(description="AASHTO scalars only; omitted/null fields use new-definition defaults, not existing values. An explicit {} selects all defaults.")
-    load_items: NativeAxles = Field(description="Complete AASHTO axle rows [force in N, spacing in m]; [] supplies an empty axle list. No conversion follows display units.")
+    load_items: list[tuple[LoadNumber, LoadNumber]] = Field(description="Complete AASHTO axle rows [force in N, spacing in m]. For standard vehicles, [] uses the desktop's native defaults; a nonempty list replaces them. User definitions keep [] empty. Spacing must be nonnegative, except the last row of standard TDM/HS20 may retain the native -1 marker. No conversion follows display units.")
+
+    @model_validator(mode="after")
+    def check_axle_spacing(self):
+        for ordinal, (_, spacing) in enumerate(self.load_items):
+            terminal_marker = (self.definition_mode == 1 and self.vehicle_type in (1, 2)
+                               and ordinal == len(self.load_items) - 1 and spacing == -1)
+            if spacing < 0 and not terminal_marker:
+                raise ValueError("Negative axle spacing is only valid as the final -1 marker of standard TDM/HS20")
+        return self
 
 
 class BsVehicleWrite(InternationalIndexedWrite):
