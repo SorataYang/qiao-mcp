@@ -194,8 +194,10 @@ def register_check_snapshot_tools(mcp: MCPServer, provider: BridgeProvider) -> N
 
         Uses the snapshot by-name endpoint, including tapered groups. It does not
         use the legacy current-CSAN sec_id/position endpoint or default to all sections.
-        Requires cdb.get_section_reinforcement_snapshots and desktop capability
-        section_reinforcement_snapshot=1. Read before and after one commit; verify
+        Requires cdb.get_section_reinforcement_snapshots and desktop capabilities
+        section_reinforcement_readback=1 plus section_reinforcement_remove=1,
+        or the complete section_reinforcement_snapshot=1 contract. Separate
+        read/remove capabilities do not enable full replacement. Read before and after one commit; verify
         only the named reinforcement disappears and all other definitions remain.
         Missing targets are rejected. Failed readback after commit must not trigger
         a repeat; inspect the base-model getter through call_qtmodel_api.

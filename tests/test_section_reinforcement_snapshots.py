@@ -1,5 +1,7 @@
 import asyncio
 import copy
+import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -130,3 +132,43 @@ def test_section_snapshot_getter_is_base_model_read_without_csan(fake_provider):
         api_object="cdb", method="get_section_reinforcement_snapshots", kwargs={})
     assert result["status"] == "success"
     assert fake_provider._mdb.calls == []
+
+
+def test_independent_read_remove_capabilities_use_real_sdk_without_full_set(fake_provider, monkeypatch):
+    import qtmodel
+    from qtmodel.core.qt_server import QtServer
+
+    contract = pytest.importorskip("qtmodel.core.api_contract")
+    if not hasattr(contract, "CAPABILITY_HTTP_ALTERNATIVES"):
+        pytest.skip("Installed SDK lacks independent section removal capability negotiation")
+    fake_provider._cdb = qtmodel.cdb
+    target, other = definition(), definition("8-I")
+    current = [target, other]
+    wire = []
+
+    def post(payload, header, read_timeout):
+        nonlocal current
+        wire.append((header, payload))
+        if header == "GET-SECTION-REINFORCEMENT-SNAPSHOTS":
+            return SimpleNamespace(status_code=200, text=json.dumps(current))
+        assert header == "REMOVE-SECTION-REINFORCEMENT-BY-NAME"
+        assert json.loads(payload)["section_id_name"] == "8-J"
+        current = [other]
+        return SimpleNamespace(status_code=200, text="Removed")
+
+    monkeypatch.setattr(QtServer, "_ensure_connection", lambda: None)
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {
+        "section_reinforcement_readback": 1, "section_reinforcement_remove": 1, "runtime_error_schema": 1,
+    }})
+    monkeypatch.setattr(QtServer, "_post", post)
+    functions = tool_fns(register_check_snapshot_tools, fake_provider)
+    result = functions["remove_section_reinforcement"](section_id_name="8-J")
+    assert result["data"] == {"section_id_name": "8-J", "exists": False, "definitions": [other]}
+    assert [header for header, _ in wire] == [
+        "GET-SECTION-REINFORCEMENT-SNAPSHOTS", "REMOVE-SECTION-REINFORCEMENT-BY-NAME", "GET-SECTION-REINFORCEMENT-SNAPSHOTS",
+    ]
+    assert fake_provider._mdb.count("update_model") == 1
+    with pytest.raises(ToolError, match="API_NOT_OPEN"):
+        functions["set_section_reinforcement"](definition=target)
+    assert all(header != "SET-SECTION-REINFORCEMENT" for header, _ in wire)
+    assert fake_provider._mdb.count("update_model") == 1
