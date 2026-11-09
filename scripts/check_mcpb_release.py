@@ -35,6 +35,7 @@ def prepare_release(artifacts: Path, output: Path, tag: str, root: Path = ROOT) 
         connection = smoke.get("connection", {})
         runtime = smoke.get("runtime", {})
         if not (smoke.get("tools") == tools and smoke.get("operations") == 156
+                and smoke.get("mode") == "disconnected"
                 and smoke.get("invalid_arguments_rejected") is True
                 and smoke.get("host_installation_verified") is False
                 and connection.get("connection_status") == "software_not_running"

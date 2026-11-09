@@ -232,3 +232,4 @@ docs/*
 !docs/section-reinforcement-snapshots.md
 !docs/tool-audit-remediation.md
 !docs/node-merge-confirmation.md
+!docs/mcpb-validation.md

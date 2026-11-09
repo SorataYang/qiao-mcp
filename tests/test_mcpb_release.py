@@ -28,6 +28,7 @@ def release_artifacts(tmp_path, monkeypatch):
                 archive.writestr(name, source.read_bytes())
         report = checker["check_mcpb"](bundle, ROOT, tag)
         report.update(platform=platform, smoke={
+            "mode": "disconnected",
             "tools": sorted(t["name"] for t in manifest["tools"]), "operations": 156,
             "invalid_arguments_rejected": True, "host_installation_verified": False,
             "connection": {"connection_status": "software_not_running", "connected": False},
@@ -51,6 +52,7 @@ def test_publish_exact_verified_archive_without_rebuilding(release_artifacts):
 @pytest.mark.parametrize("field,value", [
     ("tag", "v0.0.0-invalid"), ("sha256", "0" * 64), ("platform", "darwin"),
     ("smoke", None), ("smoke.operations", 155), ("smoke.tools", []),
+    ("smoke.mode", "connected"), ("smoke.mode", None),
     ("smoke.invalid_arguments_rejected", False), ("smoke.host_installation_verified", True),
     ("smoke.connection.connected", True), ("smoke.connection.connection_status", "connected"),
     ("smoke.runtime.python", "3.13.0"), ("smoke.runtime.qtmodel", "0.0.0"),
