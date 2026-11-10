@@ -72,9 +72,11 @@ def test_target_with_no_smoke_rejected_before_build(builder, monkeypatch, tmp_pa
     assert not (tmp_path / "output").exists()
 
 
-@pytest.mark.parametrize("change", [None, "model-read", "model-after", "process-after", "url-after", "invalid-accepted"])
+@pytest.mark.parametrize("change", [None, "model-read", "model-after", "process-after", "url-after", "invalid-accepted",
+                                    "source-install", "external-sdk"])
 def test_readonly_smoke_preserves_identity_and_model_state(builder, monkeypatch, tmp_path, change):
     manifest = json.loads((ROOT / "packaging/mcpb/manifest.json").read_text(encoding="utf-8"))
+    manifest["server"]["mcp_config"]["env"]["MCPB_TEST_PATH"] = "${__dirname}"
     bundle = tmp_path / "fixture.mcpb"
     with zipfile.ZipFile(bundle, "w") as archive:
         archive.writestr("manifest.json", json.dumps(manifest))
@@ -133,8 +135,20 @@ def test_readonly_smoke_preserves_identity_and_model_state(builder, monkeypatch,
     monkeypatch.setitem(globals_, "stdio_client", stdio)
     monkeypatch.setitem(globals_, "ClientSession", Session)
     monkeypatch.setitem(globals_, "check_mcpb", lambda _path: {"python": "3.11", "locked_qtmodel": "2.9.3"})
-    monkeypatch.setattr(globals_["subprocess"], "run", lambda *_args, **_kwargs: SimpleNamespace(stdout=json.dumps({
-        "python": "3.11.16", "qtmodel": "2.9.3", "qtmodel_path": str(workdir / ".venv/lib/qtmodel/__init__.py")})))
+    runtime = {"python": "3.11.16", "qtmodel": "2.9.3",
+               "qtmodel_path": str(workdir / ".venv/lib/qtmodel/__init__.py"),
+               "qiao_mcp_path": str(workdir / ".venv/lib/qiao_mcp/__init__.py")}
+    if change == "source-install":
+        runtime["qiao_mcp_path"] = str(workdir / "src/qiao_mcp/__init__.py")
+    elif change == "external-sdk":
+        runtime["qtmodel_path"] = str(ROOT.parent / "qtmodel-release/qtmodel/__init__.py")
+    probes = []
+
+    def probe(*args, **kwargs):
+        probes.append(kwargs)
+        return SimpleNamespace(stdout=json.dumps(runtime))
+
+    monkeypatch.setattr(globals_["subprocess"], "run", probe)
     if change:
         with pytest.raises(RuntimeError):
             asyncio.run(smoke(bundle, workdir, manifest, URL, PID))
@@ -144,7 +158,12 @@ def test_readonly_smoke_preserves_identity_and_model_state(builder, monkeypatch,
         assert report["host_installation_verified"] is False
         assert report["model_status"]["model_state"] == STATE
         assert report["connection"] == report["final_connection"] == CONNECTED
-    assert parameters[0].env["QIAOTONG_HTTP_URL"] == URL
+    assert parameters[0].env == {"QIAOTONG_HTTP_URL": URL, "MCPB_TEST_PATH": str(workdir)}
+    assert parameters[0].args == [value.replace("${__dirname}", str(workdir))
+                                  for value in manifest["server"]["mcp_config"]["args"]]
+    if probes:
+        assert all(probes[0]["env"].get(key) == value for key, value in parameters[0].env.items())
+        assert "PYTHONPATH" not in probes[0]["env"]
     executed = [args for name, args in calls if name == "execute_operation"]
     assert all(args["operation"] in {"check_qiaotong_connection", "get_model_status", "create_nodes"} for args in executed)
     assert [args["arguments"] for args in executed if args["operation"] == "create_nodes"] == [{"unexpected": True}]

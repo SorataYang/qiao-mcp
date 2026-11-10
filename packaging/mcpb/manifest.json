@@ -24,7 +24,7 @@
     "entry_point": "src/qiao_mcp/server.py",
     "mcp_config": {
       "command": "uv",
-      "args": ["run", "--directory", "${__dirname}", "--frozen", "--no-dev", "qiao-mcp"],
+      "args": ["run", "--directory", "${__dirname}", "--frozen", "--no-dev", "--no-editable", "qiao-mcp"],
       "env": {
         "QIAOTONG_HTTP_URL": "${user_config.qiaotong_url}"
       }

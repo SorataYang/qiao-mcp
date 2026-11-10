@@ -27,7 +27,7 @@ from uuid import uuid4
 
 from check_mcpb import bundle_sources, check_mcpb
 from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp.client.stdio import get_default_environment, stdio_client
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "packaging" / "mcpb" / "manifest.json"
@@ -103,15 +103,22 @@ async def smoke_test(bundle: Path, workdir: Path, manifest: dict,
     with zipfile.ZipFile(bundle) as archive:
         archive.extractall(workdir)
     config = manifest["server"]["mcp_config"]
-    args = [arg.replace("${__dirname}", str(workdir)) for arg in config["args"]]
+
+    def resolve(value: str) -> str:
+        return value.replace("${__dirname}", str(workdir)).replace(
+            "${user_config.qiaotong_url}", bridge_url or manifest["user_config"]["qiaotong_url"]["default"])
+
+    command = resolve(config["command"])
+    args = [resolve(arg) for arg in config["args"]]
+    # Exercise exactly the shipped configuration: extra test-only environment
+    # overrides can hide startup failures in an actual extension host.
+    env = {name: resolve(value) for name, value in config.get("env", {}).items()}
     params = StdioServerParameters(
-        command=shutil.which(config["command"]) or config["command"],
+        command=shutil.which(command) or command,
         args=args,
         # The SDK may scan fallback ports. Connected checks must verify its
         # actual URL/PID; disconnected CI must still reject any discovered bridge.
-        env={"QIAOTONG_HTTP_URL": bridge_url or "http://localhost:1/pythonForQt/",
-             "QIAO_MCP_CATALOG_LAYOUT": "discovery", "BRIDGE_PROVIDER": "qtmodel",
-             "PYTHONIOENCODING": "utf-8", "UV_PROJECT_ENVIRONMENT": str(workdir / ".venv")},
+        env=env,
         cwd=workdir,
     )
     async with stdio_client(params) as (read, write):
@@ -156,16 +163,21 @@ async def smoke_test(bundle: Path, workdir: Path, manifest: dict,
     require(not schema.is_error and bool(schema.structured_content) and "inputSchema" in schema.structured_content, schema)
     require(rejected.is_error, "Invalid arguments must not reach model writes")
     python = workdir / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-    runtime = subprocess.run([str(python), "-c", "import sys, qtmodel, importlib.metadata, json; "
+    runtime = subprocess.run([str(python), "-c", "import sys, qtmodel, qiao_mcp, importlib.metadata, json; "
         "print(json.dumps({'python': sys.version.split()[0], 'executable': sys.executable, "
-        "'qtmodel': importlib.metadata.version('qtmodel'), 'qtmodel_path': qtmodel.__file__}))"],
-        cwd=workdir, check=True, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        "'qtmodel': importlib.metadata.version('qtmodel'), 'qtmodel_path': qtmodel.__file__, "
+        "'qiao_mcp_path': qiao_mcp.__file__}))"],
+        cwd=workdir, env=get_default_environment() | env,
+        check=True, capture_output=True, text=True, encoding="utf-8", timeout=30)
     installed = json.loads(runtime.stdout)
     require(installed["python"].startswith(checked["python"] + "."), installed)
     require(installed["qtmodel"] == checked["locked_qtmodel"], installed)
     require(Path(installed["qtmodel_path"]).resolve().is_relative_to((workdir / ".venv").resolve()), installed)
+    require(Path(installed["qiao_mcp_path"]).resolve().is_relative_to((workdir / ".venv").resolve()),
+            "MCPB must install qiao-mcp as a non-editable package inside its own environment")
     print(f"Smoke test passed: {sorted(tools)}")
     return {"runtime": installed, "tools": sorted(tools), "operations": len(operations),
+            "launch": {"command": command, "args": args, "env": env},
             "connection": connection.structured_content, "invalid_arguments_rejected": True,
             "mode": "connected" if bridge_url is not None else "disconnected",
             "model_status": model_status, "final_connection": final_connection,
@@ -214,7 +226,7 @@ def main() -> None:
     report["platform"] = sys.platform
     if not options.no_smoke:
         report["smoke"] = asyncio.run(asyncio.wait_for(
-            smoke_test(bundle, output / ("smoke-" + uuid4().hex), manifest,
+            smoke_test(bundle, output / ("smoke-桥通 MCP-" + uuid4().hex), manifest,
                        options.bridge_url, options.bridge_pid), timeout=options.smoke_timeout))
     else:
         report["smoke"] = None

@@ -7,6 +7,10 @@
 uv run --no-sync python scripts/build_mcpb.py
 ```
 
+冒烟目录包含中文和空格；启动参数及环境覆盖值直接取自manifest，联网模式只替换指定地址。
+发布包使用`--no-editable`安装，避免Python 3.11在Windows读取含中文源码路径的`.pth`时因本机编码而退出。
+验证同时要求Qiao-MCP和锁定SDK都从包内`.venv`加载，`verification.json`中的`smoke.launch`记录实际启动配置。
+
 SDK 会扫描本机备用端口。默认脚本因此要求本机没有桥通运行；配置一个无效端口不等于隔离。
 CI 保留这个离线要求，意外发现桥通时明确失败。
 
