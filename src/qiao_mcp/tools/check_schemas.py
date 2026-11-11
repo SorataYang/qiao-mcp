@@ -27,12 +27,15 @@ def _native_integer(value):
     return int(value)
 
 
-SnapshotInteger = Annotated[int, BeforeValidator(_native_integer), Field(strict=True, ge=0, le=2147483647)]
-SnapshotId = Annotated[SnapshotInteger, Field(gt=0)]
+# Put bounds on the integer schema before wrapping it with native-number normalization.
+# Constraints outside that wrapper can become nonstandard ge/gt/le JSON Schema keys.
+SnapshotInteger = Annotated[int, Field(strict=True, ge=0, le=2147483647), BeforeValidator(_native_integer)]
+SnapshotId = Annotated[int, Field(strict=True, gt=0, le=2147483647), BeforeValidator(_native_integer)]
 SnapshotNumber = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 SnapshotNonnegative = Annotated[SnapshotNumber, Field(ge=0)]
 SnapshotPositive = Annotated[SnapshotNumber, Field(gt=0)]
-SnapshotBinaryEnum = Annotated[SnapshotInteger, Field(le=1)]
+SnapshotBinaryEnum = Annotated[int, Field(strict=True, ge=0, le=1), BeforeValidator(_native_integer)]
+ReinforcementGeneration = Annotated[int, Field(strict=True, ge=0, le=2), BeforeValidator(_native_integer)]
 # A compiled Python/ECMAScript-compatible pattern also rejects final newlines.
 # Rust's \z cannot be published in the MCP JSON Schema.
 SectionReinforcementId = Annotated[str, Field(strict=True, pattern=re.compile(r"^(?:[1-9][0-9]*(?:-[IJ])?|G[1-9][0-9]*-[1-9][0-9]*)(?![\s\S])"))]
@@ -46,7 +49,7 @@ class SectionReinforcementDefinition(BaseModel):
     section_id_name: SectionReinforcementId = Field(description="Complete exported section identifier, e.g. 1, 1-I, 1-J or G7-2; retain it verbatim.")
     section_reference_id: SnapshotId = Field(description="Referenced section/group ID from the same exported snapshot.")
     section_type: QueryName = Field(description="Concrete native section type, e.g. RectSection, from the same model's getter/export; the desktop verifies it.")
-    generation_method: SnapshotInteger = Field(le=2, description="Native generation enum: 0 parameterized, 1 custom, 2 local parameterized custom. Actual points are preserved without regeneration.")
+    generation_method: ReinforcementGeneration = Field(description="Native generation enum: 0 parameterized, 1 custom, 2 local parameterized custom. Actual points are preserved without regeneration.")
     has_parameters: StrictBool = Field(description="Whether the global parameter object exists. false requires empty outer/inner rows, false flags and zero distribution enums; parts/points are independent.")
     has_outer: StrictBool = Field(description="Whether outer reinforcement is active; inactive rows are still preserved.")
     has_inner: StrictBool = Field(description="Whether inner reinforcement is active; inactive rows are still preserved.")
@@ -92,7 +95,7 @@ class CheckStirrupDefinition(BaseModel):
     model_config = ConfigDict(extra="forbid")
     StirrupTypeId: SnapshotId = Field(description="Target stirrup ID; pass original_id separately when renumbering.")
     StirrupTypeName: QueryName = Field(description="Complete stirrup name from the UI export.")
-    StirrupType: SnapshotInteger = Field(le=1, description="Native model enum: 0 ordinary, 1 spiral; not the legacy tool's one-based selector.")
+    StirrupType: SnapshotBinaryEnum = Field(description="Native model enum: 0 ordinary, 1 spiral; not the legacy tool's one-based selector.")
     ReinforcementTypeId: SnapshotId = Field(description="Referenced reinforcement material ID.")
     LimbsNumber: SnapshotInteger = Field(description="Stored number of ordinary stirrup limbs; retain inactive fields too.")
     LoopsNumber: SnapshotInteger = Field(description="Stored spiral loop count; zero is valid for the inactive ordinary-stirrup field.")
