@@ -46,6 +46,9 @@ def test_operation_replaces_all_lists_and_preserves_false(fake_provider):
 @pytest.mark.parametrize("tool, method, header, args, payload", [
     ("configure_live_load_system", "set_live_load_type", "SET-LIVE-LOAD-TYPE",
      {"system": "china_transversal"}, {"kind": 2, "clear_existing": False}),
+    ("configure_live_load_system", "set_live_load_type", "SET-LIVE-LOAD-TYPE",
+     {"system": "china_transversal", "clear_existing": True},
+     {"kind": 2, "clear_existing": True}),
     ("configure_operation_stage", "update_operation_stage_setting", "UPDATE-OPERATION-STAGE-SETTING",
      OPERATION, OPERATION),
 ])
@@ -58,7 +61,14 @@ def test_real_settings_payload(qtmodel_wire, tool, method, header, args, payload
     assert [h for h, _ in requests] == [header, "UPDATE"]
     wire = dict(requests[0][1])
     wire.pop("version", None)
-    assert wire == payload
+    expected = dict(payload)
+    if header == "SET-LIVE-LOAD-TYPE" and expected.get("clear_existing") is False:
+        # SDK 2.9.6 omits the false default; older SDKs send it explicitly.
+        # Only strict false may be absent. An explicit clearing request must
+        # still carry true, and all remaining fields must match exactly.
+        assert wire.pop("clear_existing", False) is False
+        expected.pop("clear_existing")
+    assert wire == expected
 
 
 @pytest.mark.parametrize("field", list(OPERATION)[:-1])
