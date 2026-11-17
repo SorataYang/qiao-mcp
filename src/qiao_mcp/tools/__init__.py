@@ -15,6 +15,14 @@ from mcp.server.mcpserver import Context, MCPServer
 
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.results import data_result
+from qiao_mcp.stage_contract import (
+    StageInsertionIndex,
+    StageName,
+    StageNumber,
+    StagePairRow,
+    StageRelease,
+    StageStructureRow,
+)
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
 from qiao_mcp.tools.schemas import (
     CurvePoints,
@@ -544,8 +552,8 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
 
         Writes the case and refreshes the model, returning its requested name
         and type. No force, stage activation or solve is included. Naming a case
-        "自重" does not generate self-weight: configure set_self_weight_stage
-        and merge_operation_stage for that workflow.
+        "自重" does not generate self-weight: activate structure groups through
+        add_construction_stage and configure set_self_weight_stage.
 
         Args:
             name: Load case name (工况名称, e.g. "二期恒载", "风荷载")
@@ -1624,9 +1632,9 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
         （桥通中自重不是荷载工况，由施工阶段对各结构组的"计自重阶段号"控制，
         求解器按 截面面积 × 材料容重 × 重力加速度 自动计算。）
 
-        For a single-stage / one-shot (一次成桥) model, self-weight is handled when
-        you merge stages via merge_operation_stage — you usually do NOT need this tool.
-        Use it only to override which stage accounts for a group's self-weight.
+        For a single-stage model, specify self-weight in add_construction_stage
+        or use this tool to change the group's assignment. Stage merging requires
+        full desktop capability and is unavailable on the current restricted API.
 
         Args:
             stage_name: Construction stage name (施工阶段名)
@@ -1711,7 +1719,7 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
         When to use vs. siblings: point loads on nodes here; loads spread along
         a beam → apply_beam_distributed_load; a prescribed settlement instead of
         a force → add_support_settlement; automatic structural self-weight →
-        set_self_weight_stage and merge_operation_stage.
+        add_construction_stage and set_self_weight_stage.
 
         (向工况 case_name 的每个指定节点添加集中荷载并刷新模型；需先用
         create_load_case 建好工况。整体 Z 向上时，向下的 fz 取负；不换算单位，
@@ -1719,7 +1727,7 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
         重复前回读，修改已知编号可经网关调 update_nodal_force。返回确认消息，
         不含反力或荷载编号。节点集中力、沿梁分布力、强制沉降分别选本工具、
         apply_beam_distributed_load、add_support_settlement；自动自重通过
-        set_self_weight_stage 和 merge_operation_stage 配置。)
+        add_construction_stage 和 set_self_weight_stage 配置。)
 
         Args:
             node_id: Node ID(s) — int, list, or "XtoYbyN" range string
@@ -2784,29 +2792,38 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
 
     @mcp.tool()
     def add_construction_stage(
-        name: str,
-        duration: NonnegativeNumber,
-        active_structures: list[list] | None = None,
-        active_boundaries: list[list] | None = None,
-        active_loads: list[list] | None = None,
-        sub_steps: list[NonnegativeNumber] | None = None,
+        name: StageName,
+        duration: StageNumber,
+        active_structures: list[StageStructureRow] | None = None,
+        active_boundaries: list[StagePairRow] | None = None,
+        active_loads: list[StagePairRow] | None = None,
+        sub_steps: list[StageNumber] | None = None,
+        delete_structures: list[StageName] | None = None,
+        delete_boundaries: list[StageName] | None = None,
+        delete_loads: list[StagePairRow] | None = None,
+        temp_loads: list[StageName] | None = None,
+        index: StageInsertionIndex = -1,
+        tendon_cancel_loss: StageNumber = 0,
+        constraint_cancel_type: StageRelease = 2,
     ) -> str:
         """
         Add a construction stage and say what becomes active in it
         (添加施工阶段并指定其激活内容).
 
-        Appends a stage after the existing ones and refreshes the model. Every
+        Appends a stage by default or inserts at index, then refreshes the model. Every
         group named here must already exist (create_structure_group /
         create_boundary_group / create_load_group). Stages are cumulative: what a
         stage activates stays active in later stages unless deactivated.
 
-        LIMITATION — this tool can only ACTIVATE. Deactivation (钝化) of
-        structure, boundary and load groups, temporary loads, and the two
-        release-behaviour settings are not exposed, so falsework removal or
-        temporary-support release cannot be modelled through it. Use the escape
-        hatch for those: call_qtmodel_api(api_object="mdb",
-        method="add_construction_stage", kwargs={..., "delete_structures": [...],
-        "delete_boundaries": [...], "delete_loads": [...], "temp_loads": [...]}).
+        delete_structures, delete_boundaries and delete_loads deactivate groups
+        in this stage, retaining their model definitions. Temporary loads and
+        release-behaviour settings are forwarded to the existing API.
+        Structure rows must contain exactly four values; boundary/load rows
+        exactly two. Invalid rows and index=0 are rejected before sending.
+        sub_steps (including []) requires SDK support AND the desktop capability
+        construction_stage_definition=1. The current restricted API cannot write
+        sub-steps; omit this option. Read the resulting full definition through
+        call_qtmodel_api with mdb.get_construction_stage_definition(stage_id=...).
 
         When to use vs. siblings: creating a stage here; editing one that exists
         → update_construction_stage; deleting → remove_construction_stage;
@@ -2815,10 +2832,8 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
         on with configure_analysis(do_construction_stage=True).
 
         (在已有阶段之后追加一个阶段并刷新模型。此处引用的每个组都须已存在。阶段是累积的：
-        某阶段激活的内容在后续阶段保持激活，除非被钝化。局限：本工具只能"激活"。结构组/
-        边界组/荷载组的钝化、临时荷载、以及两个释放行为设置都未暴露，因此支架拆除、
-        临时支座释放无法经本工具表达，需经逃生舱调 add_construction_stage 并传
-        delete_structures / delete_boundaries / delete_loads / temp_loads。
+        某阶段激活的内容在后续阶段保持激活，除非被钝化。支持结构组/边界组/荷载组
+        的钝化、临时荷载及释放行为参数。当前 API 不支持写入子步，请省略 sub_steps。
         选型：建阶段用本工具；改已有阶段用 update_construction_stage；删用
         remove_construction_stage；合并为运营阶段用 merge_operation_stage。
         还须用 configure_analysis(do_construction_stage=True) 打开施工阶段分析。)
@@ -2835,8 +2850,17 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
                       builds are rejected rather than silently truncating the value
                       (时长，单位天，支持小数；旧版不支持时明确报错，不截断)
             sub_steps: Sub-step durations in days, e.g. [0.25, 1.5]. None omits the
-                       option; [] explicitly supplies no sub-steps. Requires a
-                       supporting qtmodel build (子步时长列表；省略保持旧行为，需新版)
+                       option; any list requires construction_stage_definition=1
+                       and SDK support (子步需桥通完整阶段能力；当前 API 请省略)
+            delete_structures: Structure group names to deactivate (钝化结构组名称)
+            delete_boundaries: Boundary group names to deactivate (钝化边界组名称)
+            delete_loads: Load groups to deactivate [[name, time], ...],
+                          0=start, 1=end (钝化荷载组，0=开始，1=结束)
+            temp_loads: Temporary load group names (临时荷载组名称)
+            index: One-based insertion position; -1 appends (插入阶段号，从1开始；-1追加)
+            tendon_cancel_loss: Prestress loss on tendon deactivation (钝化预应力损失)
+            constraint_cancel_type: Deactivated beam-end release method,
+                                    1=deformation, 2=unstressed (1=变形法，2=无应力法)
             active_structures: Structure groups to activate (激活结构组):
                 [[group_name, age, install_method, weight_stage_id], ...]
                 age: concrete age in days at activation (激活时龄期，天)
@@ -2856,7 +2880,10 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
                 time: 0=at stage start(阶段开始) | 1=at stage end(阶段结束)
         """
         try:
-            kwargs: dict[str, Any] = {}
+            kwargs: dict[str, Any] = {
+                "index": index, "tendon_cancel_loss": tendon_cancel_loss,
+                "constraint_cancel_type": constraint_cancel_type,
+            }
             if active_structures:
                 kwargs["active_structures"] = [tuple(s) for s in active_structures]
             if active_boundaries:
@@ -2865,6 +2892,13 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
                 kwargs["active_loads"] = [tuple(l) for l in active_loads]
             if sub_steps is not None:
                 kwargs["sub_steps"] = sub_steps
+            for key, value in (("delete_structures", delete_structures),
+                               ("delete_boundaries", delete_boundaries),
+                               ("temp_loads", temp_loads)):
+                if value is not None:
+                    kwargs[key] = value
+            if delete_loads is not None:
+                kwargs["delete_loads"] = [tuple(row) for row in delete_loads]
             provider.add_construction_stage(name=name, duration=duration, **kwargs)
             return f"Successfully added construction stage '{name}' (成功添加施工阶段 '{name}')"
         except ToolError:

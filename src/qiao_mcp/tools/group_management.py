@@ -15,11 +15,18 @@ from typing import Any, Literal, get_args
 from mcp.server.mcpserver import MCPServer
 
 from qiao_mcp.providers import BridgeProvider
+from qiao_mcp.stage_contract import (
+    StageName,
+    StageNewName,
+    StageNumber,
+    StagePairRow,
+    StageRelease,
+    StageStructureRow,
+)
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
 from qiao_mcp.tools.schemas import (
     BoundariesQuery,
     LoadsQuery,
-    NonnegativeNumber,
     PageLimit,
     PageOffset,
     QueryName,
@@ -296,6 +303,12 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         computed result arrays. Read get_model_data(kind="stages") afterwards,
         configure analysis and call run_analysis when new results are required.
 
+        Requires the desktop capability construction_stage_definition=1. The
+        current restricted stage API does not provide dependency checks on its
+        merge route, so this tool rejects before sending a command. Do not work
+        around rejection by deleting and recreating stages or using the gateway.
+        (当前受限施工阶段 API 未保护合并时的引用，工具暂不可用；拒绝时不修改模型。)
+
         The wrapper uses the SDK merge defaults: deformation-based installation,
         self-weight in the merged stage and loading age 5 days. Use the verified
         mdb.merge_all_stages signature through call_qtmodel_api for other options.
@@ -334,7 +347,15 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
 
         Writes stage definitions, refreshes the model and returns a confirmation.
         It does not rerun analysis or verify the validity of existing results.
-        Reference cleanup is handled by the bridge; reread stages after deletion.
+        The deletion API checks dependencies before changing the model. It rejects
+        retained stages referring to a deleted stage for self-weight, alert start
+        or end references, and deletion of the final/all stages while construction
+        stage combination factors remain. STAGE_REMOVAL_DEPENDENCY_UNAVAILABLE
+        means no deletion occurred; retain the references and report the reason.
+        No complete-stage capability flag is required for this restricted route.
+        Base is not a custom construction stage and cannot be deleted.
+        (保留阶段计重引用、预警起止引用、最后/全部阶段的组合依赖均由 API 拒绝；
+        不自动清理引用或改用合并。只读回并报告原因。)
         (只需钝化组或荷载时保留阶段并调用 update_construction_stage；只切换显示
         时使用视图工具。删除操作不重新求解，后续使用阶段和结果前须核对模型。)
 
@@ -353,17 +374,19 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
 
     @mcp.tool()
     def update_construction_stage(
-        name: str,
-        new_name: str = "",
-        duration: NonnegativeNumber = 0,
-        active_structures: list[list] | None = None,
-        delete_structures: list[str] | None = None,
-        active_boundaries: list[list] | None = None,
-        delete_boundaries: list[str] | None = None,
-        active_loads: list[list] | None = None,
-        delete_loads: list[list] | None = None,
-        temp_loads: list[str] | None = None,
-        sub_steps: list[NonnegativeNumber] | None = None,
+        name: StageName,
+        new_name: StageNewName = "",
+        duration: StageNumber = 0,
+        active_structures: list[StageStructureRow] | None = None,
+        delete_structures: list[StageName] | None = None,
+        active_boundaries: list[StagePairRow] | None = None,
+        delete_boundaries: list[StageName] | None = None,
+        active_loads: list[StagePairRow] | None = None,
+        delete_loads: list[StagePairRow] | None = None,
+        temp_loads: list[StageName] | None = None,
+        sub_steps: list[StageNumber] | None = None,
+        tendon_cancel_loss: StageNumber | None = None,
+        constraint_cancel_type: StageRelease | None = None,
     ) -> str:
         """
         Edit one construction stage, including activation and deactivation of
@@ -383,10 +406,16 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         supply the complete group definitions that must remain in the stage.
         Supplied empty lists clear entries. Load activation/deactivation rows
         pair a group name with time 0=start or 1=end.
+        Structure rows must contain exactly four values; boundary/load rows
+        exactly two. Malformed rows are rejected before sending.
 
         Writes and refreshes the model and returns a confirmation without solving.
         Read stages before and after editing when retaining an existing schedule;
-        sub_steps requires SDK support, and [] explicitly clears sub-steps.
+        sub_steps (including []) requires SDK support AND the desktop capability
+        construction_stage_definition=1; the current restricted API cannot write
+        sub-steps.
+        Read the full definition through call_qtmodel_api with
+        mdb.get_construction_stage_definition(stage_id=...) before/after editing.
         (钝化不等于删除组；钝化结构组、钝化边界组和临时荷载组省略时按空列表下发，
         其余列表沿用 SDK 默认行为。不会自动回读合并；须完整提供要保留的阶段定义。
         名称和工期默认值仍会提交。)
@@ -407,8 +436,14 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
                           (钝化荷载组 [[名称, 时间], ...]；0=阶段开始，1=阶段结束)
             temp_loads: Temporary load group names (临时荷载组名称列表)
             sub_steps: Sub-step durations in days; None omits the option, [] clears
-                       sub-steps. Requires a supporting qtmodel build
-                       (子步时长列表；省略不传，空列表清除子步，需新版 qtmodel)
+                       sub-steps only with construction_stage_definition=1.
+                       Current restricted API rejects any supplied list
+                       (子步需 SDK 及桥通完整阶段能力；当前 API 请省略)
+            tendon_cancel_loss: Prestress loss when deactivating tendons; None uses
+                                the SDK/API default (钝化预应力损失，省略沿用默认值)
+            constraint_cancel_type: Deactivated beam-end release method:
+                                    1=deformation, 2=unstressed; None uses SDK default
+                                    (钝化梁端约束释放方法，1=变形法，2=无应力法)
         """
         try:
             kwargs: dict[str, Any] = {"name": name, "new_name": new_name, "duration": duration}
@@ -428,6 +463,10 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
                 kwargs["temp_loads"] = temp_loads
             if sub_steps is not None:
                 kwargs["sub_steps"] = sub_steps
+            if tendon_cancel_loss is not None:
+                kwargs["tendon_cancel_loss"] = tendon_cancel_loss
+            if constraint_cancel_type is not None:
+                kwargs["constraint_cancel_type"] = constraint_cancel_type
 
             provider.update_construction_stage(**kwargs)
             return f"Successfully updated construction stage '{name}' (成功修改施工阶段 '{name}')"

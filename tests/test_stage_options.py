@@ -18,7 +18,8 @@ STAGES = [
 
 @pytest.mark.parametrize("register, method, header", STAGES)
 @pytest.mark.parametrize("sub_steps", [None, [], [0.25, 1.5]])
-def test_stage_options_forwarded(fake_provider, register, method, header, sub_steps):
+def test_stage_options_forwarded(fake_provider, stage_readback, register, method, header, sub_steps):
+    stage_readback(fake_provider, "阶段")
     tool_fns(register, fake_provider)[method](
         name="阶段", duration=2.75, sub_steps=sub_steps,
         active_structures=[["结构组", 2.25, 1, 1]],
@@ -34,10 +35,11 @@ def test_stage_options_forwarded(fake_provider, register, method, header, sub_st
 
 
 @pytest.mark.parametrize("register, method, header", STAGES)
-def test_legacy_stage_omits_options_and_rejects_sub_steps(fake_provider, register, method, header):
+def test_legacy_stage_omits_options_and_rejects_sub_steps(fake_provider, stage_readback, register, method, header):
+    stage_readback(fake_provider, "阶段")
     calls = []
 
-    def legacy(name, duration=0, new_name=""):
+    def legacy(name, duration=0, new_name="", index=-1, tendon_cancel_loss=0, constraint_cancel_type=2):
         calls.append(duration)
 
     setattr(fake_provider._mdb, method, legacy)
@@ -55,7 +57,7 @@ def test_legacy_stage_omits_options_and_rejects_sub_steps(fake_provider, registe
 def test_legacy_add_never_truncates_fractional_duration(fake_provider):
     calls = []
 
-    def legacy(name, duration):
+    def legacy(name, duration, index=-1, tendon_cancel_loss=0, constraint_cancel_type=2):
         calls.append(int(duration))
 
     fake_provider._mdb.add_construction_stage = legacy
@@ -69,8 +71,9 @@ def test_legacy_add_never_truncates_fractional_duration(fake_provider):
 
 @pytest.mark.parametrize("register, method, header", STAGES)
 @pytest.mark.parametrize("duration, sub_steps", [(2, None), (2.75, None), (2.75, []), (2.75, [0.25, 1.5])])
-def test_stage_real_wire(qtmodel_wire, register, method, header, duration, sub_steps):
+def test_stage_real_wire(qtmodel_wire, stage_readback, register, method, header, duration, sub_steps):
     provider, requests = qtmodel_wire
+    stage_readback(provider, "阶段")
     function = tool_fns(register, provider)[method]
     supports_steps = "sub_steps" in inspect.signature(getattr(provider._mdb, method)).parameters
     if not supports_steps and (sub_steps is not None or (method == "add_construction_stage" and duration == 2.75)):
@@ -91,9 +94,10 @@ def test_stage_real_wire(qtmodel_wire, register, method, header, duration, sub_s
 
 
 @pytest.mark.parametrize("explicit_none", [False, True])
-def test_stage_update_never_sends_null_string_lists(qtmodel_wire, explicit_none):
+def test_stage_update_never_sends_null_string_lists(qtmodel_wire, stage_readback, explicit_none):
     """The live UPDATE route throws before modifying a stage for these nulls."""
     provider, requests = qtmodel_wire
+    stage_readback(provider, "既有阶段")
     fields = ("delete_structures", "delete_boundaries", "temp_loads")
     kwargs = dict.fromkeys(fields) if explicit_none else {}
     tool_fns(register_group_tools, provider)["update_construction_stage"](
@@ -105,8 +109,9 @@ def test_stage_update_never_sends_null_string_lists(qtmodel_wire, explicit_none)
     assert len(requests) == 2
 
 
-def test_stage_update_keeps_explicit_definitions(qtmodel_wire):
+def test_stage_update_keeps_explicit_definitions(qtmodel_wire, stage_readback):
     provider, requests = qtmodel_wire
+    stage_readback(provider, "既有阶段")
     definitions = {
         "active_structures": [["主梁", 7, 1, 1]],
         "delete_structures": ["支架"],

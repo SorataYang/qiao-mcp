@@ -165,7 +165,7 @@ def _build_bridge(
         "message": (
             "Bridge geometry and load case created (桥梁几何与荷载工况已创建). "
             "Self-weight is controlled by construction-stage settings; "
-            "merge_operation_stage → apply loads → configure_analysis → run_analysis "
+            "add_construction_stage (activate groups and self-weight) → apply loads → configure_analysis → run_analysis "
             "→ get_analysis_results."
         ),
         "spans": spans,
@@ -221,7 +221,7 @@ def register_workflow_tools(mcp: MCPServer, provider: BridgeProvider):
 
         Returns:
             Actual ordered node_ids, element_ids, support_node_ids, material_id,
-            section_id, spans and load_case. Finish staging with merge_operation_stage,
+            section_id, spans and load_case. Define group activation with add_construction_stage,
             then configure_analysis and run_analysis before querying results.
         """
         _positive(span, "span")
@@ -270,7 +270,7 @@ def register_workflow_tools(mcp: MCPServer, provider: BridgeProvider):
         maximum ID. Repeating can add duplicate elements/supports, and failures
         can leave partial writes; save first and inspect before retrying.
         The created/reused self_weight_case is only a case definition. Configure
-        self-weight stages, merge_operation_stage and loads before run_analysis;
+        group activation, self-weight stages and loads before run_analysis;
         this workflow returns the model identifiers without solving.
 
         Args:
@@ -285,7 +285,7 @@ def register_workflow_tools(mcp: MCPServer, provider: BridgeProvider):
 
         Returns:
             Actual ordered node_ids, element_ids, support_node_ids, material_id,
-            section_id, spans and load_case. Then merge_operation_stage, apply loads,
+            section_id, spans and load_case. Then add_construction_stage, apply loads,
             configure_analysis, run_analysis and get_analysis_results.
         """
         if spans is None:

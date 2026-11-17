@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from qiao_mcp.providers import BridgeProvider
+from qiao_mcp.stage_contract import validate_stage_input
 
 
 class QtModelProvider(BridgeProvider):
@@ -530,8 +531,10 @@ class QtModelProvider(BridgeProvider):
         is WHICH construction stage accounts for each structure group's self-weight.
 
         CORRECT approach:
-        • One-shot bridge (一次成桥): create the model, then call merge_operation_stage
-          — self-weight is included automatically. No self-weight load case is needed.
+        • One-shot bridge (一次成桥): create one stage with add_construction_stage
+          and activate its structure groups with weight_stage_id=1. Stage merging
+          requires construction_stage_definition=1 and is unavailable on the
+          current restricted API. No self-weight load case is needed.
         • Staged construction: use set_self_weight_stage(stage_name, structure_group_name,
           weight_stage_id) to choose the stage that carries each group's self-weight
           (weight_stage_id: 0=none, 1=this stage, n=stage n).
@@ -1183,6 +1186,8 @@ class QtModelProvider(BridgeProvider):
                 raise ValueError(
                     f"Arguments do not match (参数不匹配): {e}. Real signature (真实签名): {method}{sig}"
                 ) from e
+            if api_object == "mdb":
+                self._guard_stage_options(method, kwargs)
             if (
                 api_object == "mdb"
                 and operation == "model_write"
@@ -2253,6 +2258,23 @@ class QtModelProvider(BridgeProvider):
 
     # ── Construction Stage Operations ──────────────────────────────────
 
+    def _guard_stage_options(self, method: str, kwargs: dict) -> None:
+        """Keep unsupported stage writes blocked, including through the gateway."""
+        validate_stage_input(method, kwargs)
+        if method != "merge_all_stages" and not (
+            method in {"add_construction_stage", "update_construction_stage"}
+            and kwargs.get("sub_steps") is not None
+        ):
+            return
+        server = self.get_connection_status().get("server") or {}
+        capability = server.get("construction_stage_definition")
+        if type(capability) is not int or capability != 1:
+            raise ValueError(
+                "STAGE_DEFINITION_UNAVAILABLE: 当前桥通未声明完整施工阶段写入能力；"
+                "子步写入和阶段合并暂不可用，本次未发送命令。"
+                "普通阶段删除由删除接口检查计重、预警和组合依赖。"
+            )
+
     def add_construction_stage(
         self, name: str, duration: float, *, sub_steps: list[float] | None = None, **kwargs
     ) -> None:
@@ -2267,11 +2289,13 @@ class QtModelProvider(BridgeProvider):
                     "add_construction_stage; upgrade qtmodel (旧版会截断小数工期，请升级)"
                 ) from exc
         options = self._optional_mdb_parameter("add_construction_stage", "sub_steps", sub_steps)
+        self._guard_stage_options("add_construction_stage", {"name": name, "duration": duration, **options, **kwargs})
         self._mdb.add_construction_stage(name=name, duration=duration, **options, **kwargs)
         self.update_model()
 
     def merge_all_stages(self, name: str, **kwargs) -> None:
         self._require_available()
+        self._guard_stage_options("merge_all_stages", kwargs)
         self._mdb.merge_all_stages(name=name, **kwargs)
         self.update_model()
 
@@ -2287,6 +2311,7 @@ class QtModelProvider(BridgeProvider):
 
         self._require_available()
         options = self._optional_mdb_parameter("update_construction_stage", "sub_steps", sub_steps)
+        self._guard_stage_options("update_construction_stage", {"name": name, **options, **kwargs})
         # The desktop UPDATE route enumerates these string lists without a
         # null check. The SDK serializes omitted arguments as null, so even a
         # duration-only update fails. Send empty definitions for absent lists;

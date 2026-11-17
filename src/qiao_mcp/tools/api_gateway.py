@@ -221,6 +221,11 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         A listed SDK method does not prove the desktop route is available.
         qtmodel 2.9.3 rejects several historical routes, including model-check
         snapshots, with API_NOT_OPEN; that error is preserved without a commit.
+        Stage removal delegates self-weight/alert/final-stage combination checks
+        to the desktop; dependency rejection leaves the model unchanged. Supplied
+        sub_steps and merge_all_stages require construction_stage_definition=1
+        here too. get_construction_stage_definition is a separate read-only route
+        and does not require that complete-write capability.
 
         With supporting SDK/desktop protocols, writes and commits are bound to
         the model instance checked at entry. undo_model additionally binds the
@@ -280,6 +285,10 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         a commit. Both require track_geometry_setting=1. Preserve inactive fields
         and legacy zero values exactly; a successful configuration write is not
         a solve or validation of track-geometry engineering results.
+        Legacy track-geometry combinations (TrackGeometryLoadCombinations) are
+        outside the construction-stage acceptance scope. Their persistence
+        defect does not establish a defect in these separate analysis settings.
+        Existing stage-deletion dependency checks must still be respected.
 
         set_global_setting writes the complete persisted four-field dictionary:
         node_number_optimization, solver_type, calculation_type and thread_count.

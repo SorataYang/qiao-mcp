@@ -74,7 +74,22 @@ def fake_provider():
     p._odb = FakeDb()
     p._cdb = FakeDb()
     p.get_model_state = ready_model_state
+    p.get_connection_status = lambda: {
+        "status": "connected", "connected": True,
+        "server": {"construction_stage_definition": 1},
+    }
     return p
+
+
+@pytest.fixture
+def stage_readback(monkeypatch):
+    """Supply a known stage when a test concerns update payloads, not readback."""
+    def install(provider, name, sub_steps=()):
+        monkeypatch.setattr(provider._mdb, "get_stage_names", lambda: [name], raising=False)
+        monkeypatch.setattr(provider._mdb, "get_construction_stage_definition", lambda stage_id: {
+            "schema": 1, "stage_id": stage_id, "name": name, "sub_steps": list(sub_steps),
+        }, raising=False)
+    return install
 
 
 @pytest.fixture
@@ -101,6 +116,7 @@ def qtmodel_wire(fake_provider, monkeypatch):
     fake_provider._mdb = qtmodel.mdb
     fake_provider._odb = qtmodel.odb
     fake_provider._cdb = qtmodel.cdb
+    fake_provider.get_connection_status = lambda: QtServer.get_connection_status()
     return fake_provider, requests
 
 

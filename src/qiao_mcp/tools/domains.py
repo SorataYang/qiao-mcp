@@ -218,7 +218,15 @@ TOOL_DOMAINS = (
         stage; update_construction_stage edits its activation/deactivation lists.
         delete_structures/delete_boundaries/delete_loads deactivate groups in that
         stage without deleting their definitions. remove_construction_stage removes
-        stages; merge_operation_stage builds the operation stage. set_self_weight_stage
+        stages subject to API self-weight/alert/combination dependency checks;
+        refusal leaves the model unchanged. merge_operation_stage and supplied
+        sub_steps require construction_stage_definition=1 and are unavailable
+        on the current restricted API. Full stage definitions can be read via
+        call_qtmodel_api using mdb.get_construction_stage_definition(stage_id=...).
+        Legacy track-geometry combinations
+        (TrackGeometryLoadCombinations) are outside this acceptance scope.
+        Existing combination dependency checks still apply.
+        set_self_weight_stage
         assigns self-weight timing and configure_operation_stage selects case families.
         Use edit_loads for physical loads and view_model for stage display only.
 
