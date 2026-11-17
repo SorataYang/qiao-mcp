@@ -226,6 +226,10 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         sub_steps and merge_all_stages require construction_stage_definition=1
         here too. get_construction_stage_definition is a separate read-only route
         and does not require that complete-write capability.
+        Ordinary stage updates read the target definition first. Existing
+        sub_steps are rejected with STAGE_SUBSTEPS_UPDATE_UNAVAILABLE because
+        the current API would clear them. Missing or invalid readback is rejected
+        with STAGE_UPDATE_READBACK_UNAVAILABLE; neither rejection writes or commits.
 
         With supporting SDK/desktop protocols, writes and commits are bound to
         the model instance checked at entry. undo_model additionally binds the

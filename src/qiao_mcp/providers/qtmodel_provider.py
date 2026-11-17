@@ -2261,6 +2261,8 @@ class QtModelProvider(BridgeProvider):
     def _guard_stage_options(self, method: str, kwargs: dict) -> None:
         """Keep unsupported stage writes blocked, including through the gateway."""
         validate_stage_input(method, kwargs)
+        if method == "update_construction_stage" and kwargs.get("sub_steps") is None:
+            self._guard_stage_update_substeps(kwargs["name"])
         if method != "merge_all_stages" and not (
             method in {"add_construction_stage", "update_construction_stage"}
             and kwargs.get("sub_steps") is not None
@@ -2273,6 +2275,38 @@ class QtModelProvider(BridgeProvider):
                 "STAGE_DEFINITION_UNAVAILABLE: 当前桥通未声明完整施工阶段写入能力；"
                 "子步写入和阶段合并暂不可用，本次未发送命令。"
                 "普通阶段删除由删除接口检查计重、预警和组合依赖。"
+            )
+
+    def _guard_stage_update_substeps(self, name: str) -> None:
+        """Refuse ordinary replacement if native sub-steps could be lost."""
+        try:
+            names = self._parse(self._validated_method("mdb", "get_stage_names", {})())
+            if not isinstance(names, list) or any(not isinstance(item, str) for item in names):
+                raise ValueError("阶段名称列表格式无效")
+            matches = [index + 1 for index, item in enumerate(names) if item == name]
+            if len(matches) != 1:
+                raise ValueError("阶段名称未匹配唯一已有阶段")
+            stage_id = matches[0]
+            arguments = {"stage_id": stage_id}
+            read = self._validated_method("mdb", "get_construction_stage_definition", arguments)
+            definition = self._parse(read(**arguments))
+            if (
+                not isinstance(definition, dict)
+                or type(definition.get("schema")) is not int or definition["schema"] != 1
+                or type(definition.get("stage_id")) is not int or definition["stage_id"] != stage_id
+                or definition.get("name") != name
+                or not isinstance(definition.get("sub_steps"), list)
+            ):
+                raise ValueError("无法确认目标阶段的原生子步骤；阶段定义无效或已变化")
+        except Exception as exc:
+            raise RuntimeError(
+                "STAGE_UPDATE_READBACK_UNAVAILABLE: 无法确认普通更新不会清空已有子步骤；"
+                f"本次未发送更新或提交。请先确认完整阶段读回可用：{exc}"
+            ) from exc
+        if definition["sub_steps"]:
+            raise ValueError(
+                "STAGE_SUBSTEPS_UPDATE_UNAVAILABLE: 该阶段已有子步骤，当前 API 的普通更新会清空它们；"
+                "本次未发送更新或提交。请等待 API 修复；MCP 不会自动清空或重写这些子步骤。"
             )
 
     def add_construction_stage(

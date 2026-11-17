@@ -223,7 +223,10 @@ TOOL_DOMAINS = (
         sub_steps require construction_stage_definition=1 and are unavailable
         on the current restricted API. Full stage definitions can be read via
         call_qtmodel_api using mdb.get_construction_stage_definition(stage_id=...).
-        Legacy track-geometry combinations
+        Ordinary updates read the target first and reject existing sub_steps
+        (STAGE_SUBSTEPS_UPDATE_UNAVAILABLE) or unavailable readback
+        (STAGE_UPDATE_READBACK_UNAVAILABLE) before writing. The desktop API's
+        sub-step clearing defect remains unresolved. Legacy track-geometry combinations
         (TrackGeometryLoadCombinations) are outside this acceptance scope.
         Existing combination dependency checks still apply.
         set_self_weight_stage

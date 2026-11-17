@@ -413,7 +413,12 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         Read stages before and after editing when retaining an existing schedule;
         sub_steps (including []) requires SDK support AND the desktop capability
         construction_stage_definition=1; the current restricted API cannot write
-        sub-steps.
+        sub-steps. Ordinary updates currently clear existing sub-steps due to a
+        known API defect. This tool reads the target first and rejects nonempty
+        sub-steps with STAGE_SUBSTEPS_UPDATE_UNAVAILABLE. Missing, ambiguous or
+        invalid readback is rejected with STAGE_UPDATE_READBACK_UNAVAILABLE.
+        Neither rejection sends an update or commit. This guard does not fix
+        the desktop API or provide sub-step editing.
         Read the full definition through call_qtmodel_api with
         mdb.get_construction_stage_definition(stage_id=...) before/after editing.
         (钝化不等于删除组；钝化结构组、钝化边界组和临时荷载组省略时按空列表下发，
