@@ -352,7 +352,10 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         or end references, and deletion of the final/all stages while construction
         stage combination factors remain. STAGE_REMOVAL_DEPENDENCY_UNAVAILABLE
         means no deletion occurred; retain the references and report the reason.
-        No complete-stage capability flag is required for this restricted route.
+        With qtmodel 2.9.5/2.9.6, construction_stage_definition=1 is also
+        required; STAGE_DEFINITION_UNAVAILABLE means the SDK sent no deletion or
+        commit. qtmodel 2.9.3 and 2.9.7/2.9.8 send this independent deletion
+        directly to the API. Preserve each version's rejection without bypassing guards.
         Base is not a custom construction stage and cannot be deleted.
         (保留阶段计重引用、预警起止引用、最后/全部阶段的组合依赖均由 API 拒绝；
         不自动清理引用或改用合并。只读回并报告原因。)

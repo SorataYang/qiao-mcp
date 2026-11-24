@@ -2274,7 +2274,7 @@ class QtModelProvider(BridgeProvider):
             raise ValueError(
                 "STAGE_DEFINITION_UNAVAILABLE: 当前桥通未声明完整施工阶段写入能力；"
                 "子步写入和阶段合并暂不可用，本次未发送命令。"
-                "普通阶段删除由删除接口检查计重、预警和组合依赖。"
+                "阶段删除仍须满足已安装 SDK 的能力检查和删除接口的依赖检查。"
             )
 
     def _guard_stage_update_substeps(self, name: str) -> None:

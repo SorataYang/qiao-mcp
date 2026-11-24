@@ -20,6 +20,9 @@ def call_model_command(fn, method: str, kwargs: dict[str, Any]) -> Any:
     from qtmodel.core.qt_server import QtServer
     from qtmodel.mdb.mdb_international_live_load import MdbInternationalLiveLoad
 
+    if method.upper().replace("_", "-") in getattr(QtServer, "STRICT_JSON_COMMANDS", ()):
+        return fn(**kwargs)
+
     arguments = inspect.signature(fn).bind(**kwargs)
     arguments.apply_defaults()
     values = dict(arguments.arguments)

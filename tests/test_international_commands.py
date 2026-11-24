@@ -44,7 +44,12 @@ def test_native_defaults_and_normalization_are_preserved(qtmodel_wire, action, f
     original = copy.deepcopy(kwargs)
     command(**kwargs)
     native_header, native_payload = calls.pop()
-    assert native_payload.pop("version")
+    from qtmodel.core.qt_server import QtServer
+    header = method.upper().replace("_", "-")
+    if header in getattr(QtServer, "STRICT_JSON_COMMANDS", ()):
+        assert "version" not in native_payload
+    else:
+        assert native_payload.pop("version")
     call_model_command(command, method, kwargs)
     assert calls == [(native_header, native_payload)]
     assert kwargs == original
