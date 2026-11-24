@@ -106,6 +106,7 @@ def qtmodel_wire(fake_provider, monkeypatch):
         requests.append((header, json.loads(command) if command else None))
         return ""
 
+    fake_provider._sdk_send_command = QtServer.send_command
     monkeypatch.setattr(QtServer, "send_command", staticmethod(record))
     # SDK 2.9.5 also probes capabilities before serializing stage sub-steps.
     # This fixture exercises a supported wire contract entirely in memory.
@@ -121,21 +122,38 @@ def qtmodel_wire(fake_provider, monkeypatch):
 
 
 @pytest.fixture(scope="session")
-def legacy_qtmodel():
-    """2.9.3 must reject new contracts; 2.9.5+ must retain the full wire contract.
-
-    Branch on the known release, never on a missing method: removing a method
-    from the development SDK must fail the success assertions, not skip them.
-    """
+def reviewed_qtmodel_version():
+    """Use reviewed package contracts and reject stale editable metadata."""
     from importlib.metadata import version
 
+    import qtmodel
     from packaging.version import Version
 
     installed = Version(version("qtmodel"))
-    assert installed == Version("2.9.3") or installed >= Version("2.9.5"), (
+    assert str(installed) in {"2.9.3", "2.9.5", "2.9.6", "2.9.7", "2.9.8", "2.9.9"}, (
         f"Unreviewed qtmodel test contract: {installed}"
     )
-    return installed == Version("2.9.3")
+    assert Version(qtmodel.__version__) == installed, "SDK source and installed metadata must agree"
+    return installed
+
+
+@pytest.fixture(scope="session")
+def legacy_qtmodel(reviewed_qtmodel_version):
+    """The stage/runtime contract changed after the reviewed 2.9.3 release."""
+    return str(reviewed_qtmodel_version) == "2.9.3"
+
+
+@pytest.fixture(scope="session")
+def snapshot_qtmodel(reviewed_qtmodel_version):
+    """Full settings, tracking and axle markers first shipped in 2.9.7."""
+    from packaging.version import Version
+    return reviewed_qtmodel_version >= Version("2.9.7")
+
+
+@pytest.fixture(scope="session")
+def stage_delete_requires_definition(reviewed_qtmodel_version):
+    """2.9.5/2.9.6 gated deletion; 2.9.7 restored the independent desktop route."""
+    return str(reviewed_qtmodel_version) in {"2.9.5", "2.9.6"}
 
 
 def tool_fns(register, provider, wrap=True):

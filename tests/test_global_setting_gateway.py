@@ -9,11 +9,11 @@ DEFINITION = {"node_number_optimization": False, "solver_type": 1,
               "calculation_type": 2, "thread_count": 4}
 
 
-def test_discovery_complete_write_and_read_without_commit(qtmodel_wire, legacy_qtmodel):
+def test_discovery_complete_write_and_read_without_commit(qtmodel_wire, snapshot_qtmodel):
     provider, requests = qtmodel_wire
     tools = tool_fns(register_api_gateway_tools, provider)
     discovery = tool_text(tools["list_qtmodel_api"](api_object="mdb", pattern="global_setting"))
-    if legacy_qtmodel:
+    if not snapshot_qtmodel:
         for method in ("set_global_setting", "get_global_setting"):
             assert method not in {item["method"] for item in provider.list_api_methods("mdb")}
             with pytest.raises(ToolError, match=f"mdb has no method '{method}'"):

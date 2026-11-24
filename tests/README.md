@@ -1,28 +1,34 @@
-# SDK 版本与测试结论
+# SDK 版本与测试契约
 
-发布锁定环境使用 `uv.lock` 中的 qtmodel 2.9.3。Windows 联调环境使用
-同级 `qtmodel-release/packages/qtmodel` 的可编辑安装，目前为 2.9.5。
-两者必须分别测试；不能用本地 SDK 测试数量代表发布包能力。
+发布锁使用正式 qtmodel 2.9.8；独立候选 SDK 必须按 wheel 安装或导入验证，
+不能以可编辑源码的通过结果代替发布包验收。测试同时核对安装元数据和
+`qtmodel.__version__`，二者不一致会失败。
 
-`legacy_qtmodel` 只对已核对的 2.9.3 采用旧契约：AASHTO 末轴标记被拒绝，
-总体/施工/轨道完整设置方法不出现在 SDK 目录，活载新增参数被签名校验拒绝，
-配筋快照因缺少读回方法提前拒绝。每项同时断言没有发送模型写入或 UPDATE。
-这些测试通过表示旧版本拒绝安全，不表示相关工具可用。
+`reviewed_qtmodel_version` 明确列出已核对的 2.9.3、2.9.5、2.9.6、2.9.7、2.9.8
+及 2.9.9 候选，不按方法缺失自动跳过，也不把未知后续版本视为已经支持。
+`legacy_qtmodel` 仅区分 2.9.3 的施工阶段/运行时契约；`snapshot_qtmodel` 单独
+区分 2.9.7 起新增的总体/施工设置、活载追踪、配筋读回和 AASHTO 末轴标记。
+旧包拒绝这些接口时，同时断言没有写入或 UPDATE；测试通过不代表功能可用。
 
-2.9.5 及后续版本继续执行完整成功、载荷与提交次数断言。判定依赖版本，
-不按缺失方法跳过，因此新版删除接口仍会使测试失败。其他历史版本需要先
-核对契约再纳入。其他测试已有的能力跳过必须单独报告，不能计为实机验收。
+新包的载荷测试验证完整字段和恰好一次提交，实际可用性另由真实 SDK 能力守卫
+验证。完整轨道设置、完整配筋替换在桌面缺少对应能力时必须返回 `API_NOT_OPEN`，
+不能发送写入或提交。独立配筋读回/删除能力不等于完整替换支持。
+HS20 末轴标记的序列化成功不代表原生求解输入导出已支持。
 
-PowerShell 下可用独立环境验证发布锁，避免覆盖开发环境的可编辑 SDK：
+阶段删除在 2.9.5/2.9.6 要求 `construction_stage_definition=1`；未声明时保留
+`STAGE_DEFINITION_UNAVAILABLE`、原始异常和 `executed=False`，没有删除或 UPDATE。
+2.9.7/2.9.8 恢复独立删除路由，仍由桌面检查依赖，拒绝时不提交。
+国际 DTO 在旧 SDK 使用兼容适配器；明确声明 `STRICT_JSON_COMMANDS` 的新 SDK
+使用公开方法。两条路径都保留验证、实例/状态守卫及不重放不确定写入的行为。
+
+PowerShell 使用独立环境运行与 CI 相同的离线范围：
 
 ```powershell
 $env:UV_PROJECT_ENVIRONMENT = "D:\Coding\MCP\artifacts\qiao-locked-tests"
 uv sync --locked --all-extras --dev
-# 确认上一命令成功后运行，与 CI 相同的离线范围：
 uv run --no-sync pytest tests/ --ignore=tests/test_end_to_end.py -q -ra
-# 结束此独立测试会话前移除变量；不要对开发环境重新 sync。
 Remove-Item Env:UV_PROJECT_ENVIRONMENT
 ```
 
-本地 SDK 联调在开发 `.venv` 使用 `uv run --no-sync pytest -q -ra`。
-HTTP 模拟测试不等同于桌面实机、持久化或工程算法验收。
+HTTP 模拟、软件包和 stdio 检查不等于桌面实机、保存重开或工程算法验收。
+原有需要服务端/特定数据的跳过项应单独记录，不能计为验收通过。

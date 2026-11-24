@@ -30,7 +30,8 @@ def guarded_native(fake_provider, monkeypatch):
     )):
         pytest.skip("Installed qtmodel lacks instance/revision contexts")
     snapshot = ready_model_state()
-    snapshot["server"] = {"model_instance_guard": 1, "model_revision_schema": 1}
+    snapshot["server"] = {"model_instance_guard": 1, "model_revision_schema": 1,
+                          "runtime_error_schema": 1, "node_merge_confirmation": 1}
     snapshot["model_state"].update(
         model_instance_id="project-a", model_revision="state-a", history_revision="history-a",
         pending_command_count=0, model_revision_uncertain=False,
@@ -47,6 +48,7 @@ def guarded_native(fake_provider, monkeypatch):
         return SimpleNamespace(status_code=code, text=text)
 
     monkeypatch.setattr(QtServer, "_ensure_connection", classmethod(lambda cls: None))
+    monkeypatch.setattr(QtServer, "_last_connection_status", snapshot)
     monkeypatch.setattr(QtServer, "_post", classmethod(post))
     fake_provider._mdb, fake_provider._odb, fake_provider._cdb = qtmodel.mdb, qtmodel.odb, qtmodel.cdb
     fake_provider.get_model_state = lambda: deepcopy(snapshot)

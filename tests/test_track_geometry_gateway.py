@@ -10,11 +10,15 @@ DEFINITION = {"do_analysis": False, "node_stride": 1, "user_node_range": False,
               "time_step": 0, "mass_factor": 0.0, "stiff_factor": 0.0, "gamma": 0.0, "beta": 0.0}
 
 
-def test_discovery_complete_write_and_read_without_commit(qtmodel_wire, legacy_qtmodel):
+def test_discovery_complete_write_and_read_without_commit(qtmodel_wire, snapshot_qtmodel, monkeypatch):
+    from unittest.mock import Mock
+
+    from qtmodel.core.qt_server import QtServer
+
     provider, requests = qtmodel_wire
     tools = tool_fns(register_api_gateway_tools, provider)
     discovery = tool_text(tools["list_qtmodel_api"](api_object="mdb", pattern="track_geometry_setting"))
-    if legacy_qtmodel:
+    if not snapshot_qtmodel:
         for method in ("set_track_geometry_setting", "get_track_geometry_setting"):
             assert method not in {item["method"] for item in provider.list_api_methods("mdb")}
             with pytest.raises(ToolError, match=f"mdb has no method '{method}'"):
@@ -23,11 +27,19 @@ def test_discovery_complete_write_and_read_without_commit(qtmodel_wire, legacy_q
         assert requests == []
         return
     assert "set_track_geometry_setting" in discovery and "get_track_geometry_setting" in discovery
-    tools["call_qtmodel_api"](api_object="mdb", method="set_track_geometry_setting", kwargs={"definition": DEFINITION})
-    assert [header for header, _ in requests] == ["SET-TRACK-GEOMETRY-SETTING", "UPDATE"]
-    assert requests[0][1]["definition"] == DEFINITION
-    tools["call_qtmodel_api"](api_object="mdb", method="get_track_geometry_setting")
-    assert [header for header, _ in requests] == ["SET-TRACK-GEOMETRY-SETTING", "UPDATE", "GET-TRACK-GEOMETRY-SETTING"]
+    # A method in a newer SDK is not proof that this desktop supports the
+    # withdrawn complete track contract. Exercise the real capability guard.
+    monkeypatch.setattr(QtServer, "send_command", provider._sdk_send_command)
+    monkeypatch.setattr(QtServer, "_ensure_connection", lambda: None)
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
+    post = Mock(side_effect=AssertionError("Unavailable track API must not be called"))
+    monkeypatch.setattr(QtServer, "_post", post)
+    for method in ("set_track_geometry_setting", "get_track_geometry_setting"):
+        with pytest.raises(ToolError, match="API_NOT_OPEN.*track_geometry_setting"):
+            tools["call_qtmodel_api"](api_object="mdb", method=method,
+                kwargs={"definition": DEFINITION} if method.startswith("set_") else {})
+    post.assert_not_called()
+    assert requests == []
 
 
 @pytest.mark.parametrize("unknown", [False, True])

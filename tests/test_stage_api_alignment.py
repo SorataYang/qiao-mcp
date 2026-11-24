@@ -1,4 +1,4 @@
-"""Restricted desktop stage routes remain usable without claiming full support."""
+"""Stage routes preserve the installed SDK's capability and dependency guards."""
 
 import asyncio
 from unittest.mock import Mock
@@ -14,25 +14,65 @@ from qiao_mcp.tools.group_management import register_group_tools
 
 
 @pytest.mark.parametrize("name", ["施工阶段", ""])
-def test_restricted_delete_reaches_api_without_full_capability(qtmodel_wire, monkeypatch, name):
+def test_stage_delete_without_full_capability_preserves_sdk_contract(
+    qtmodel_wire, monkeypatch, stage_delete_requires_definition, name,
+):
     from qtmodel.core.qt_server import QtServer
 
     provider, requests = qtmodel_wire
     monkeypatch.setattr(QtServer, "get_connection_status", lambda: {"server": {}})
-    result = tool_fns(register_group_tools, provider)["remove_construction_stage"](name=name)
+    remove = tool_fns(register_group_tools, provider)["remove_construction_stage"]
+    if stage_delete_requires_definition:
+        from qtmodel.core.runtime_errors import QiaotongRuntimeError
+
+        with pytest.raises(ToolError, match="STAGE_DEFINITION_UNAVAILABLE") as raised:
+            remove(name=name)
+        assert isinstance(raised.value.__cause__, QiaotongRuntimeError)
+        assert raised.value.__cause__.code == "STAGE_DEFINITION_UNAVAILABLE"
+        assert raised.value.__cause__.executed is False
+        assert requests == []
+        return
+    result = remove(name=name)
     assert result["status"] == "success"
-    assert requests[0][0] == "REMOVE-CONSTRUCTION-STAGE"
-    assert requests[0][1]["name"] == name
-    assert len(requests) == 2
+    assert requests == [
+        ("REMOVE-CONSTRUCTION-STAGE", {"name": name, "version": QtServer.QT_VERSION}),
+        ("UPDATE", None),
+    ]
+
+
+@pytest.mark.parametrize("name", ["施工阶段", ""])
+@pytest.mark.parametrize("gateway", [False, True])
+def test_stage_delete_with_full_capability_sends_once_and_commits(qtmodel_wire, name, gateway):
+    from qtmodel.core.qt_server import QtServer
+
+    provider, requests = qtmodel_wire
+    if gateway:
+        function = tool_fns(register_api_gateway_tools, provider)["call_qtmodel_api"]
+        result = function(api_object="mdb", method="remove_construction_stage", kwargs={"name": name})
+    else:
+        result = tool_fns(register_group_tools, provider)["remove_construction_stage"](name=name)
+    assert result["status"] == "success"
+    assert requests == [
+        ("REMOVE-CONSTRUCTION-STAGE", {"name": name, "version": QtServer.QT_VERSION}),
+        ("UPDATE", None),
+    ]
 
 
 @pytest.mark.parametrize("reason", ["计重引用", "预警起点", "预警终点", "最后阶段组合"])
-def test_dependency_rejection_keeps_reason_and_does_not_commit(qtmodel_wire, monkeypatch, reason):
+def test_dependency_rejection_keeps_reason_and_does_not_commit(
+    qtmodel_wire, monkeypatch, legacy_qtmodel, reason,
+):
     from qtmodel.core.qt_server import QtServer
-    from qtmodel.core.runtime_errors import QiaotongRuntimeError
 
     provider, requests = qtmodel_wire
-    error = QiaotongRuntimeError("STAGE_REMOVAL_DEPENDENCY_UNAVAILABLE", reason, executed=False)
+    code = "STAGE_REMOVAL_DEPENDENCY_UNAVAILABLE"
+    if legacy_qtmodel:
+        # 2.9.3 propagates the HTTP rejection text as a generic exception.
+        error = Exception(f"{code}: {reason}")
+    else:
+        from qtmodel.core.runtime_errors import QiaotongRuntimeError
+
+        error = QiaotongRuntimeError(code, reason, executed=False)
     send = Mock(side_effect=error)
     monkeypatch.setattr(QtServer, "send_dict", send)
     with pytest.raises(ToolError, match=reason) as raised:
@@ -98,6 +138,8 @@ def test_public_catalog_describes_actual_restrictions(fake_provider):
     removal = tools["remove_construction_stage"].description
     assert "STAGE_REMOVAL_DEPENDENCY_UNAVAILABLE" in removal
     assert "self-weight" in removal and "alert" in removal and "combination" in removal
+    assert "qtmodel 2.9.5" in removal and "construction_stage_definition=1" in removal
+    assert "STAGE_DEFINITION_UNAVAILABLE" in removal
     for name in ("merge_operation_stage", "add_construction_stage", "update_construction_stage"):
         assert "construction_stage_definition=1" in tools[name].description
     assert "delete_loads" in tools["add_construction_stage"].input_schema["properties"]

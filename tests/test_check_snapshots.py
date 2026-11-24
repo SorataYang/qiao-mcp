@@ -95,13 +95,11 @@ def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
 @pytest.mark.parametrize("call", SNAPSHOT_CALLS)
 def test_sdk_unavailable_snapshot_is_an_error_without_commit(fake_provider, monkeypatch, call):
     import qtmodel
+    from qtmodel.core import api_contract as contract
     from qtmodel.core.qt_server import QtServer
-
-    contract = pytest.importorskip("qtmodel.core.api_contract")
     header = call["method"].replace("_", "-").upper()
     conditional = getattr(contract, "CAPABILITY_HTTP_COMMANDS", {}).get(header)
-    if header not in contract.UNAVAILABLE_HTTP_COMMANDS and conditional is None:
-        pytest.skip("SDK does not mark this snapshot route unavailable")
+    assert header in contract.UNAVAILABLE_HTTP_COMMANDS or conditional is not None
     # Keep the real send_command guard: transport-mock tests above check payloads,
     # but alone cannot prove that the desktop route is available.
     connect = Mock(side_effect=None if conditional else AssertionError("Unexpected connection for an unavailable route"))
@@ -123,14 +121,12 @@ def test_sdk_unavailable_snapshot_is_an_error_without_commit(fake_provider, monk
     assert fake_provider._mdb.calls == []
 
 
-def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, monkeypatch, legacy_qtmodel):
+def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, monkeypatch, snapshot_qtmodel):
     import qtmodel
+    from qtmodel.core import api_contract as contract
     from qtmodel.core.qt_server import QtServer
-
-    contract = pytest.importorskip("qtmodel.core.api_contract")
     conditional = getattr(contract, "CAPABILITY_HTTP_COMMANDS", {}).get("SET-SECTION-REINFORCEMENT")
-    if "SET-SECTION-REINFORCEMENT" not in contract.UNAVAILABLE_HTTP_COMMANDS and conditional is None:
-        pytest.skip("SDK does not mark this snapshot route unavailable")
+    assert "SET-SECTION-REINFORCEMENT" in contract.UNAVAILABLE_HTTP_COMMANDS or conditional is not None
     connect = Mock(side_effect=None if conditional else AssertionError("Unexpected connection for an unavailable route"))
     monkeypatch.setattr(QtServer, "_ensure_connection", connect)
     monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
@@ -138,7 +134,7 @@ def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, mo
     monkeypatch.setattr(QtServer, "_post", post)
     fake_provider._cdb = qtmodel.cdb
     functions = tool_fns(register_check_snapshot_tools, fake_provider)
-    if legacy_qtmodel:
+    if not snapshot_qtmodel:
         assert not callable(getattr(qtmodel.cdb, "get_section_reinforcement_snapshots", None))
         with pytest.raises(ToolError, match=r"Installed qtmodel does not support cdb\.get_section_reinforcement_snapshots"):
             functions["set_section_reinforcement"](definition=SECTION)
