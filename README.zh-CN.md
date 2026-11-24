@@ -7,14 +7,14 @@
 
 Qiao-MCP 是一个基于 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) 的服务器，让 AI 助手能够与桥梁结构分析软件交互。它提供了创建桥梁模型、施加荷载、运行结构分析和查看结果的工具。
 
-当前开发版新增可恢复的分析/检算任务，支持断线后查询与请求号去重，见[任务使用说明](docs/analysis-jobs.md)。
+0.7.0 新增可恢复的分析/检算任务，支持断线后查询与请求号去重，见[任务使用说明](docs/analysis-jobs.md)。
 完整目录为 156 项操作：原有 153 项加 3 个任务入口。
 
 ## 功能特性
 
 ### 🔧 工具（按需发现，保留完整工程操作）
 
-当前开发版默认使用 `discovery`：`search_operations` 搜索，
+0.7.0 默认使用 `discovery`：`search_operations` 搜索，
 `get_operation_schema` 按需获取完整参数，`execute_operation` 执行。
 升级后需重启服务并刷新客户端目录。
 
@@ -42,15 +42,22 @@ Qiao-MCP 是一个基于 [Model Context Protocol (MCP)](https://modelcontextprot
 
 例如，向 `inspect_bridge` 传入 `{"request":{"operation":"get_model_status"}}`。
 详见[调用示例与兼容方式](docs/tool-catalog.md)。设置
-`QIAO_MCP_CATALOG_LAYOUT=flat` 可继续列出原有 153 个工具。
+`QIAO_MCP_CATALOG_LAYOUT=flat` 可列出全部 156 项操作。
 0.5.1 默认使用原有目录。
 
-151 个非图片操作保留输出 Schema，并返回 MCP 结构化内容（`{status, message, ...}`）。连接诊断另有 `connection_status`、`connected` 等字段；一键建桥返回实际节点、单元、材料和截面编号；`get_model_status` 的 `status` 保留桥通状态。两个支持图片的操作返回可预览的 MCP 图像或文本说明。领域目录中，14 个入口提供合并后的输出 Schema，`view_model` 支持图片与文本混合内容。执行失败使用类型化 MCP 错误；工具注解说明只读、破坏性和开放世界行为。调用长尾 API 前，请先使用 `list_qtmodel_api` 查询真实签名。
+非图片操作保留输出 Schema，并返回 MCP 结构化内容（`{status, message, ...}`）。连接诊断另有 `connection_status`、`connected` 等字段；一键建桥返回实际节点、单元、材料和截面编号；`get_model_status` 的 `status` 保留桥通状态。两个支持图片的操作返回可预览的 MCP 图像或文本说明。领域目录中，14 个入口提供合并后的输出 Schema，`view_model` 支持图片与文本混合内容。执行失败使用类型化 MCP 错误；工具注解说明只读、破坏性和开放世界行为。调用长尾 API 前，请先使用 `list_qtmodel_api` 查询真实签名。
 
 输入 Schema 包含参数说明、固定枚举、分页范围和坐标/自由度数组长度约束，不符合 Schema 的输入会在调用后端前被拒绝。梁端 `release_i` / `release_j` 中 **True 表示释放**，省略某端表示该端六自由度均不释放。荷载组合分项顺序为 `[工况类型, 工况名, 系数]`，`combine_type=3` 才是包络。
 
 覆盖支承时，省略坐标系和附加设置会保留原值。只提供 `extra_parameters` 时自动启用，
 显式 `extra_enabled=False` 则清空；这一行为也适用于支持这些选项的旧版 SDK。
+
+### 0.7.0：MCPServer 迁移、按需发现与持久任务
+
+0.7.0 迁移到 MCP SDK 2.3.0 的 `MCPServer`，增加按需加载的操作目录和持久分析/检算任务，
+保留旧名称直接调用。锁定安装使用正式 qtmodel 2.9.8；完整总体/施工设置和活载追踪
+仍要求桌面声明对应能力。轨道完整设置及完整配筋替换在缺少桌面契约时继续拒绝；
+HS20 载荷传递通过不代表原生求解输入导出已支持。参见[更新日志](CHANGELOG.md#070---2026-11-24)。
 
 ### 0.6.0：领域工具与 qtmodel 2.9.3
 
@@ -59,7 +66,7 @@ Qiao-MCP 是一个基于 [Model Context Protocol (MCP)](https://modelcontextprot
 边界、结果与图像操作的选择和参数说明已完善，逐工具修正见 [CHANGELOG](CHANGELOG.md)。
 详见[发布与升级说明](https://github.com/SorataYang/qiao-mcp/releases/tag/v0.6.0)。
 
-锁定安装使用 qtmodel 2.9.3。SDK 支持实例上下文且桌面端声明 `model_instance_guard=1`
+0.6.0 的锁定安装使用 qtmodel 2.9.3。SDK 支持实例上下文且桌面端声明 `model_instance_guard=1`
 时，模型写入和提交携带本次入口检查的工程实例标识，后台求解线程也保留该保护。
 通过网关调用 `undo_model` 时，若桌面声明 `model_revision_schema=1`，同时校验模型与
 命令历史修订号；有待提交、状态不确定或无效修订数据时停止撤销。发生不匹配时先检查
@@ -233,7 +240,7 @@ qiao-mcp/
 - [uv](https://docs.astral.sh/uv/) 包管理器
 - MCP Python SDK `>=2.3.0,<2.4`（`uv sync` 自动安装，锁定 2.3.0）。
   服务端使用 `MCPServer`，保留现有 discovery、domains、flat 目录及调用方式。
-- `qtmodel` 2.6.3 – 2.9.x，不含 2.9.0（`uv sync` 会自动安装，当前锁定 2.9.3）
+- `qtmodel` 2.6.3 – 2.9.x，不含 2.9.0（`uv sync` 会自动安装，当前锁定 2.9.8）
 - 调用建模、分析或可视化工具时，需要运行桥通软件（版本搭配见下文[兼容性对照](#兼容性对照)）
 
 桥通未启动时 MCP 服务器仍可启动。调用 `check_qiaotong_connection` 可以区分已连接与软件未启动；调用 `get_model_status` 可以查看是否已打开模型、以及当前桥通状态允许哪些操作。
@@ -378,6 +385,7 @@ Qiao-MCP 的版本号独立于 `qtmodel`：本项目可以自行迭代（修 bug
 
 | Qiao-MCP        | qtmodel       | 桥通软件                               |
 |-----------------|---------------|----------------------------------------|
+| 0.7.0         | 2.6.3 – 2.9.x，不含 2.9.0 | MCP SDK 2.3；默认按需发现，156 项操作及持久任务 |
 | 0.6.0         | 2.6.3 – 2.9.x，不含 2.9.0 | 后端要求相同；15 个领域入口，保留全部 153 项旧操作 |
 | 0.5.1          | 2.6.3 – 2.9.x，不含 2.9.0 | 配 2.9.x 时桥通须上报模型状态；新命令须服务端支持 |
 | 0.5.0          | 2.6.3 – 2.9.x，不含 2.9.0 | 配 2.9.x 时桥通须上报模型状态；新命令须服务端支持 |

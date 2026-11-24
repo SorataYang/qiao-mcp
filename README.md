@@ -10,14 +10,14 @@
 Qiao-MCP is a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that enables AI assistants to interact with bridge structural analysis software. It provides tools for creating bridge models, applying loads, running structural analysis, and reviewing results.
 
 Durable analysis/check jobs support reconnectable polling and request-ID deduplication;
-see [analysis jobs](docs/analysis-jobs.md). The current development catalog has
+see [analysis jobs](docs/analysis-jobs.md). The 0.7.0 catalog has
 156 operations: the original 153 plus three job controls.
 
 ## Features
 
 ### 🔧 Tools (on-demand discovery, all engineering operations retained)
 
-The current development version defaults to `discovery`: `search_operations`,
+Version 0.7.0 defaults to `discovery`: `search_operations`,
 `get_operation_schema`, and `execute_operation`. Full schemas are loaded only
 for selected operations. Restart the server and refresh the client catalog after upgrading.
 
@@ -46,10 +46,10 @@ names remain directly callable with their original arguments.
 
 For example, send `{"request":{"operation":"get_model_status"}}` to
 `inspect_bridge`. See [request examples and compatibility](docs/tool-catalog.md).
-Set `QIAO_MCP_CATALOG_LAYOUT=flat` to list the original 153 names instead.
+Set `QIAO_MCP_CATALOG_LAYOUT=flat` to list all 156 operation names instead.
 Version 0.5.1 used the flat catalog by default.
 
-The 151 non-image operations retain their output schemas and MCP structured content
+The non-image operations retain their output schemas and MCP structured content
 (`{status, message, ...}`). Connection diagnostics also expose `connection_status`
 and `connected`; bridge templates return the resolved node, element and property IDs.
 `get_model_status` preserves QiaoTong's state in `status`. The two image-capable tools
@@ -70,6 +70,16 @@ Support overrides preserve omitted coordinate/additional settings. Supplying
 `extra_parameters` enables them unless `extra_enabled=False` explicitly clears
 them; this behavior also applies to older SDKs that support these options.
 
+### 0.7.0: MCPServer migration, discovery and durable jobs
+
+Version 0.7.0 migrates to MCP SDK 2.3.0's `MCPServer`, adds compact on-demand
+discovery and durable analysis/check jobs, and retains direct legacy calls.
+Locked installs use the published qtmodel 2.9.8. Full global/construction settings
+and live-load tracking require matching desktop capabilities. Complete track and
+reinforcement replacement remain unavailable without their desktop contracts;
+HS20 payload support does not establish native solver-export support.
+See the [changelog](CHANGELOG.md#070---2026-11-24).
+
 ### 0.6.0: domain tools and qtmodel 2.9.3
 
 Version 0.6.0 combines the local 0.5.2–0.5.9 improvements since GitHub release 0.5.1.
@@ -89,7 +99,7 @@ updates require unique, complete readback; checking queries preserve typed field
 Live-load results expose `envelope_type=1` (maximum) or `2` (minimum). See the
 changelog for solver, section-numbering, group-query and idealized support corrections.
 
-Locked installs now use qtmodel 2.9.3. With its instance context and a desktop
+Version 0.6.0 locked installs to qtmodel 2.9.3. With its instance context and a desktop
 advertising `model_instance_guard=1`, mutations and commits carry the same model
 instance identifier, including analysis worker threads. Gateway `undo_model`
 also checks model/history revisions when `model_revision_schema=1`; pending or
@@ -299,7 +309,7 @@ changes. See [Backend Selection](./INTEGRATION_GUIDE.md#后端选择-backend-sel
 - [uv](https://docs.astral.sh/uv/) package manager
 - MCP Python SDK `>=2.3.0,<2.4` (installed by `uv sync`; locked to 2.3.0).
   The server uses `MCPServer`; existing discovery/domain/flat catalogs remain compatible.
-- `qtmodel` 2.6.3 – 2.9.x, except 2.9.0 (installed by `uv sync`; 2.9.3 is the current lock)
+- `qtmodel` 2.6.3 – 2.9.x, except 2.9.0 (installed by `uv sync`; 2.9.8 is the current lock)
 - QiaoTong software running when calling backend model, analysis, or visualization operations
   (see [Compatibility](#compatibility) for which versions pair with which)
 
@@ -460,6 +470,7 @@ where it belongs: in the dependency constraint.
 
 | Qiao-MCP           | qtmodel       | QiaoTong software                          |
 |--------------------|---------------|--------------------------------------------|
+| 0.7.0             | 2.6.3 – 2.9.x, not 2.9.0 | MCP SDK 2.3; discovery by default, 156 operations and durable jobs |
 | 0.6.0             | 2.6.3 – 2.9.x, not 2.9.0 | Same backend requirements; 15 domain tools with all 153 legacy operations |
 | 0.5.1              | 2.6.3 – 2.9.x, not 2.9.0 | With 2.9.x, QiaoTong must report model state; new commands require server support |
 | 0.5.0              | 2.6.3 – 2.9.x, not 2.9.0 | With 2.9.x, QiaoTong must report model state; new commands require server support |

@@ -3,7 +3,7 @@
   "manifest_version": "0.4",
   "name": "qiao-mcp",
   "display_name": "Qiao-MCP 桥梁工程",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "通过桥通（QiaoTong）完成桥梁建模、施工阶段、荷载、预应力、活载、规范验算与结果查询。",
   "long_description": "Qiao-MCP 把桥通结构分析软件的 Python API 提供给 AI 助手使用，覆盖建模、施工阶段、荷载、预应力、活载、规范验算和结果查询。\n\n使用前请先在本机启动桥通。默认连接 `http://localhost:55125/pythonForQt/`，并会自动扫描桥通的动态端口；桥通在其他机器上时，在设置里填写转发后的地址。\n\nBridge structural analysis through QiaoTong: modeling, construction stages, loads, prestress, live load, code checks and result queries. Start QiaoTong before use.",
   "author": {
