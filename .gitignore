@@ -225,11 +225,3 @@ AGENTS.md
 docs/*
 !docs/tool-catalog.md
 !docs/analysis-jobs.md
-!docs/planned-lanes.md
-!docs/check-material-snapshots.md
-!docs/check-case-snapshots.md
-!docs/check-stirrup-snapshots.md
-!docs/section-reinforcement-snapshots.md
-!docs/tool-audit-remediation.md
-!docs/node-merge-confirmation.md
-!docs/mcpb-validation.md
