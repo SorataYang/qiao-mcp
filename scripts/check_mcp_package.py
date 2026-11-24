@@ -26,12 +26,17 @@ async def inspect_package(
     expected_version = metadata["Version"]
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "qiao_mcp.server"],
+        # Constrain SDK discovery inside this test process; an unused configured
+        # URL alone still permits fallback discovery of the user's desktop.
+        args=["-c", "import runpy; from qtmodel.core.qt_server import QtServer; "
+              "QtServer.URL = QtServer.DEFAULT_URL = 'http://localhost:1/pythonForQt/'; "
+              "QtServer.PORT_START = QtServer.PORT_END = 1; "
+              "runpy.run_module('qiao_mcp.server', run_name='__main__')"],
         env={
             "PYTHONPATH": str(wheel),
             "BRIDGE_PROVIDER": "qtmodel",
             "QIAO_MCP_CATALOG_LAYOUT": catalog_layout,
-            # An explicit unused endpoint avoids discovering a real bridge session.
+            # Together with the bootstrap, never discover a real bridge session.
             "QIAOTONG_HTTP_URL": "http://localhost:1/pythonForQt/",
         },
     )

@@ -6,6 +6,8 @@
 Default smoke requires no running QiaoTong. For a read-only check against an
 explicit desktop, pass --bridge-url http://localhost:55125/pythonForQt/ and
 --bridge-pid PID. This does not verify installation in Claude Desktop.
+Use --catalog-only to verify exact bundle installation/startup without probing
+any desktop when a user session is already running.
 
 The manifest uses the uv server type: the bundle ships the source, pyproject.toml
 and uv.lock, and the host installs the locked dependencies on first launch.
@@ -95,8 +97,10 @@ def verify_connection(data: dict, url: str | None, pid: int | None) -> dict | No
 
 
 async def smoke_test(bundle: Path, workdir: Path, manifest: dict,
-                     bridge_url: str | None = None, bridge_pid: int | None = None) -> dict:
+                     bridge_url: str | None = None, bridge_pid: int | None = None,
+                     catalog_only: bool = False) -> dict:
     validate_bridge_target(bridge_url, bridge_pid)
+    require(not catalog_only or bridge_url is None, "Catalog-only smoke cannot target a bridge")
     # Verify before extraction; each invocation uses a fresh retained directory.
     checked = check_mcpb(bundle)
     workdir.mkdir(parents=True)
@@ -125,11 +129,13 @@ async def smoke_test(bundle: Path, workdir: Path, manifest: dict,
         async with ClientSession(read, write) as session:
             initialized = await session.initialize()
             tools = {tool.name for tool in (await session.list_tools()).tools}
-            connection = await session.call_tool("execute_operation", {
-                "operation": "check_qiaotong_connection", "arguments": {},
-            })
-            require(not connection.is_error and bool(connection.structured_content), connection)
-            initial_state = verify_connection(connection.structured_content, bridge_url, bridge_pid)
+            connection, initial_state = None, None
+            if not catalog_only:
+                connection = await session.call_tool("execute_operation", {
+                    "operation": "check_qiaotong_connection", "arguments": {},
+                })
+                require(not connection.is_error and bool(connection.structured_content), connection)
+                initial_state = verify_connection(connection.structured_content, bridge_url, bridge_pid)
             operations = []
             offset = 0
             while offset is not None:
@@ -178,8 +184,9 @@ async def smoke_test(bundle: Path, workdir: Path, manifest: dict,
     print(f"Smoke test passed: {sorted(tools)}")
     return {"runtime": installed, "tools": sorted(tools), "operations": len(operations),
             "launch": {"command": command, "args": args, "env": env},
-            "connection": connection.structured_content, "invalid_arguments_rejected": True,
-            "mode": "connected" if bridge_url is not None else "disconnected",
+            "connection": connection.structured_content if connection is not None else None,
+            "invalid_arguments_rejected": True,
+            "mode": "catalog-only" if catalog_only else "connected" if bridge_url is not None else "disconnected",
             "model_status": model_status, "final_connection": final_connection,
             "host_installation_verified": False}
 
@@ -187,6 +194,8 @@ async def smoke_test(bundle: Path, workdir: Path, manifest: dict,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-smoke", action="store_true", help="skip starting the packed server over stdio")
+    parser.add_argument("--catalog-only", action="store_true",
+                        help="verify exact bundle startup and catalog without probing a desktop")
     parser.add_argument("--tag", help="require this release tag to match the project version")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "dist/mcpb")
     parser.add_argument("--smoke-timeout", type=float, default=300, help="bound dependency installation and protocol check")
@@ -199,6 +208,8 @@ def main() -> None:
         parser.error(str(error))
     if options.no_smoke and options.bridge_url is not None:
         parser.error("--no-smoke cannot be combined with a bridge target")
+    if options.catalog_only and (options.no_smoke or options.bridge_url is not None):
+        parser.error("--catalog-only cannot be combined with --no-smoke or a bridge target")
 
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -227,7 +238,7 @@ def main() -> None:
     if not options.no_smoke:
         report["smoke"] = asyncio.run(asyncio.wait_for(
             smoke_test(bundle, output / ("smoke-桥通 MCP-" + uuid4().hex), manifest,
-                       options.bridge_url, options.bridge_pid), timeout=options.smoke_timeout))
+                       options.bridge_url, options.bridge_pid, options.catalog_only), timeout=options.smoke_timeout))
     else:
         report["smoke"] = None
     (output / "verification.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

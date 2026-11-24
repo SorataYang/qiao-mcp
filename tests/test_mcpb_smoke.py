@@ -72,7 +72,7 @@ def test_target_with_no_smoke_rejected_before_build(builder, monkeypatch, tmp_pa
     assert not (tmp_path / "output").exists()
 
 
-@pytest.mark.parametrize("change", [None, "model-read", "model-after", "process-after", "url-after", "invalid-accepted",
+@pytest.mark.parametrize("change", [None, "catalog-only", "model-read", "model-after", "process-after", "url-after", "invalid-accepted",
                                     "source-install", "external-sdk"])
 def test_readonly_smoke_preserves_identity_and_model_state(builder, monkeypatch, tmp_path, change):
     manifest = json.loads((ROOT / "packaging/mcpb/manifest.json").read_text(encoding="utf-8"))
@@ -114,6 +114,7 @@ def test_readonly_smoke_preserves_identity_and_model_state(builder, monkeypatch,
             elif name == "get_operation_schema":
                 data = {"inputSchema": {}}
             elif arguments["operation"] == "check_qiaotong_connection":
+                assert change != "catalog-only", "Catalog-only smoke must never probe a desktop"
                 self.probes += 1
                 data = copy.deepcopy(CONNECTED)
                 if self.probes == 2:
@@ -149,7 +150,12 @@ def test_readonly_smoke_preserves_identity_and_model_state(builder, monkeypatch,
         return SimpleNamespace(stdout=json.dumps(runtime))
 
     monkeypatch.setattr(globals_["subprocess"], "run", probe)
-    if change:
+    if change == "catalog-only":
+        report = asyncio.run(smoke(bundle, workdir, manifest, catalog_only=True))
+        assert report["mode"] == "catalog-only"
+        assert report["connection"] is report["model_status"] is report["final_connection"] is None
+        assert report["runtime"] == runtime
+    elif change:
         with pytest.raises(RuntimeError):
             asyncio.run(smoke(bundle, workdir, manifest, URL, PID))
     else:
@@ -167,3 +173,13 @@ def test_readonly_smoke_preserves_identity_and_model_state(builder, monkeypatch,
     executed = [args for name, args in calls if name == "execute_operation"]
     assert all(args["operation"] in {"check_qiaotong_connection", "get_model_status", "create_nodes"} for args in executed)
     assert [args["arguments"] for args in executed if args["operation"] == "create_nodes"] == [{"unexpected": True}]
+
+
+@pytest.mark.parametrize("extra", [["--no-smoke"], ["--bridge-url", URL, "--bridge-pid", str(PID)]])
+def test_catalog_only_rejects_conflicting_modes_before_build(builder, monkeypatch, tmp_path, extra):
+    monkeypatch.setattr(sys, "argv", ["build_mcpb.py", "--catalog-only", *extra,
+                                    "--output-dir", str(tmp_path / "output")])
+    with pytest.raises(SystemExit) as error:
+        builder["main"]()
+    assert error.value.code == 2
+    assert not (tmp_path / "output").exists()
