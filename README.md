@@ -78,7 +78,7 @@ Locked installs use the published qtmodel 2.9.8. Full global/construction settin
 and live-load tracking require matching desktop capabilities. Complete track and
 reinforcement replacement remain unavailable without their desktop contracts;
 HS20 payload support does not establish native solver-export support.
-See the [changelog](CHANGELOG.md#070---2026-11-24).
+See the [changelog](CHANGELOG.md#070---2026-12-07).
 
 ### 0.6.0: domain tools and qtmodel 2.9.3
 
