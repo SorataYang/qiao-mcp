@@ -63,6 +63,7 @@ jobs:
       - name: Check packaged MCP protocol and catalog without QiaoTong
         run: |
           uv run --locked python scripts/check_mcp_package.py dist/*.whl
+          uv run --locked python scripts/check_mcp_package.py dist/*.whl --catalog-layout domains
           uv run --locked python scripts/check_mcp_package.py dist/*.whl --catalog-layout flat
 
       - name: Upload verified distributions
@@ -73,4 +74,53 @@ jobs:
           path: |
             dist/*.whl
             dist/*.tar.gz
+          if-no-files-found: error
+
+  mcpb:
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-latest
+            platform: macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      # Keep payload bytes comparable to the tag checkout on all runners.
+      - name: Preserve repository line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.18.0"
+      - uses: astral-sh/setup-uv@v4
+        with:
+          version: "0.12.5"
+      - name: Install locked build dependencies
+        run: uv sync --locked --all-extras --dev
+      - name: Validate, package and check an isolated MCP server
+        run: |
+          tag_args=()
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag_args+=(--tag "$GITHUB_REF_NAME")
+          fi
+          uv run --no-sync python scripts/build_mcpb.py --output-dir dist/mcpb "${tag_args[@]}"
+      - name: Upload bundle and platform verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcpb-${{ matrix.platform }}
+          path: |
+            dist/mcpb/*.mcpb
+            dist/mcpb/*.sha256
+            dist/mcpb/verification.json
           if-no-files-found: error

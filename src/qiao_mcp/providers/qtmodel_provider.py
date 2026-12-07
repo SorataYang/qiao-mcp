@@ -12,13 +12,14 @@ import base64
 import json
 import math
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from qiao_mcp.providers import BridgeProvider
+from qiao_mcp.stage_contract import validate_stage_input
 
 
 class QtModelProvider(BridgeProvider):
@@ -46,6 +47,9 @@ class QtModelProvider(BridgeProvider):
     )
     _checking_snapshot: ContextVar[tuple[int, dict[str, Any]] | None] = ContextVar(
         "qiao_mcp_checking_snapshot", default=None,
+    )
+    _operation_snapshot: ContextVar[tuple[int, dict[str, Any]] | None] = ContextVar(
+        "qiao_mcp_operation_snapshot", default=None,
     )
 
     def __init__(self):
@@ -167,7 +171,7 @@ class QtModelProvider(BridgeProvider):
             }
 
         try:
-            return probe()
+            return self._retry_disconnected_probe(probe)
         except Exception as e:
             return {
                 "status": "probe_failed",
@@ -177,6 +181,25 @@ class QtModelProvider(BridgeProvider):
                 "action": "确认桥通软件已启动，并检查 QIAOTONG_HTTP_URL 是否指向正确端口。",
                 "client": {"qtmodel_version": self.version},
             }
+
+    @staticmethod
+    def _retry_disconnected_probe(probe: Callable[[], Any]) -> Any:
+        """Re-read a missing connection once; never reuse stale state or replay a write.
+
+        qtmodel's discovery read timeout is 0.8 seconds. A live SSH tunnel can
+        exceed that briefly and then answer the next probe immediately. Only
+        the explicit disconnected result warrants a retry; capability/version
+        errors and a connected desktop's current restrictions remain final.
+        """
+        result = probe()
+        if (
+            isinstance(result, dict)
+            and result.get("status") == "software_not_running"
+            and result.get("connected") is False
+        ):
+            time.sleep(0.1)
+            return probe()
+        return result
 
     def get_model_state(self) -> dict[str, Any]:
         """Return the bridge-owned lifecycle and operation-capability snapshot.
@@ -223,7 +246,7 @@ class QtModelProvider(BridgeProvider):
                 ),
             }
         try:
-            result = probe()
+            result = self._retry_disconnected_probe(probe)
             return result if isinstance(result, dict) else {
                 "status": "state_unknown",
                 "message": "qtmodel 返回了无效的模型状态。",
@@ -394,7 +417,20 @@ class QtModelProvider(BridgeProvider):
                     if state.get("model_revision_uncertain") is True or state["pending_command_count"]:
                         raise RuntimeError("MODEL_REVISION_UNCERTAIN: 存在待提交或状态不确定的修改，请先在桥通中核对，勿自动撤销。")
                     stack.enter_context(bind_revision(state["model_revision"], state["history_revision"]))
-            yield
+            token = self._operation_snapshot.set((id(self), snapshot) if snapshot is not None else None)
+            try:
+                yield
+            finally:
+                self._operation_snapshot.reset(token)
+
+    def get_result_observation(self) -> dict[str, Any]:
+        """State observed at tool entry, not proof of numerical result freshness."""
+        bound = self._operation_snapshot.get()
+        state = bound[1].get("model_state", {}) if bound and bound[0] == id(self) else {}
+        return {
+            "observed_model_instance_id": state.get("model_instance_id"),
+            "observed_model_revision": state.get("model_revision"),
+        }
 
     @property
     def name(self) -> str:
@@ -495,8 +531,10 @@ class QtModelProvider(BridgeProvider):
         is WHICH construction stage accounts for each structure group's self-weight.
 
         CORRECT approach:
-        • One-shot bridge (一次成桥): create the model, then call merge_operation_stage
-          — self-weight is included automatically. No self-weight load case is needed.
+        • One-shot bridge (一次成桥): create one stage with add_construction_stage
+          and activate its structure groups with weight_stage_id=1. Stage merging
+          requires construction_stage_definition=1 and is unavailable on the
+          current restricted API. No self-weight load case is needed.
         • Staged construction: use set_self_weight_stage(stage_name, structure_group_name,
           weight_stage_id) to choose the stage that carries each group's self-weight
           (weight_stage_id: 0=none, 1=this stage, n=stage n).
@@ -600,7 +638,9 @@ class QtModelProvider(BridgeProvider):
 
     def _execute_model_command(self, fn, method: str, kwargs: dict[str, Any]) -> Any:
         """Commit one successful model command; never replay after a lost reply."""
-        result = fn(**kwargs)
+        from qiao_mcp.providers.international_commands import call_model_command
+
+        result = call_model_command(fn, method, kwargs)
         try:
             self.update_model()
         except Exception as exc:
@@ -710,6 +750,7 @@ class QtModelProvider(BridgeProvider):
     _INTERNATIONAL_QUERIES = {
         "vehicles": "get_international_vehicles",
         "cases": "get_international_live_load_cases",
+        "planned_lanes": "get_planned_lane_lines",
     }
 
     def get_international_live_load_data(self, kind: str) -> list[dict]:
@@ -766,7 +807,7 @@ class QtModelProvider(BridgeProvider):
             f"add_international_{source}_vehicle", dict(options), "vehicles", expected_standard="EN1991",
         )
 
-    def set_planned_lane(self, action: str, definition: dict[str, Any]) -> Any:
+    def set_planned_lane(self, action: str, definition: dict[str, Any]) -> dict:
         if action not in {"add", "update"}:
             raise ValueError("Unsupported planned lane action")
         kwargs = dict(definition)
@@ -774,7 +815,33 @@ class QtModelProvider(BridgeProvider):
             raise ValueError("new_name is only valid for update")
         method = f"{action}_planned_lane_line"
         fn = self._validated_method("mdb", method, kwargs)
-        return self._execute_model_command(fn, method, kwargs)
+        self._validated_method("mdb", self._INTERNATIONAL_QUERIES["planned_lanes"], {})
+        self._execute_model_command(fn, method, kwargs)
+        expected = {**kwargs, "name": kwargs.get("new_name") or kwargs["name"]}
+        expected.pop("new_name", None)
+        for field in ("vehicle_number", "offset", "direction"):
+            expected.setdefault(field, 0)
+        try:
+            records = self.get_international_live_load_data("planned_lanes")
+            matches = [item for item in records if item.get("name") == expected["name"]]
+            if len(matches) != 1:
+                raise ValueError("Cannot resolve a unique planned lane (无法确认唯一优化车道)")
+            actual = matches[0]
+            for field, value in expected.items():
+                native = actual.get(field)
+                valid_type = type(native) is type(value) or (
+                    type(native) in (int, float) and type(value) in (int, float)
+                    and field in {"offset", "lane_width"}
+                )
+                if not valid_type or native != value:
+                    raise ValueError(f"Planned lane readback differs at {field} (优化车道读回不一致)")
+            return actual
+        except Exception as exc:
+            raise RuntimeError(
+                f"{method} was committed, but readback failed. Do not repeat the write; "
+                "use get_international_live_load_data(kind='planned_lanes') "
+                f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+            ) from exc
 
     def set_international_live_load_case(self, action: str, standard: str, definition: dict[str, Any]) -> dict:
         if action not in {"add", "update"} or standard not in {"AASHTO", "BS", "EN1991"}:
@@ -792,7 +859,7 @@ class QtModelProvider(BridgeProvider):
             matches = [item for item in records if item.get("name") == name]
             if len(matches) != 1 or matches[0].get("standard") != standard:
                 raise ValueError(f"No unique {standard} vehicle named {name!r} (请先核对车辆名称及规范)")
-        # No lane/plane query exists. The command's server-side validation checks
+        # The command's authoritative server-side validation checks
         # those references without inventing local definitions or silently fixing them.
         return self._commit_international_definition(method, kwargs, "cases")
 
@@ -845,6 +912,193 @@ class QtModelProvider(BridgeProvider):
             fn = self._validated_method("cdb", method, kwargs)
             return self._execute_model_command(fn, method, kwargs)
 
+    @staticmethod
+    def _equal_snapshot_value(actual: Any, expected: Any) -> bool:
+        if isinstance(expected, dict):
+            return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
+                QtModelProvider._equal_snapshot_value(actual[key], value) for key, value in expected.items()
+            )
+        if isinstance(expected, list):
+            return isinstance(actual, list) and len(actual) == len(expected) and all(
+                QtModelProvider._equal_snapshot_value(a, e) for a, e in zip(actual, expected, strict=True)
+            )
+        if type(expected) in (int, float):
+            return type(actual) in (int, float) and actual == expected
+        return type(actual) is type(expected) and actual == expected
+
+    def write_check_material_snapshot(self, action: str, **kwargs: Any) -> dict:
+        if action not in {"set", "reset"}:
+            raise ValueError("Unsupported check material action")
+        method = "set_check_material" if action == "set" else "remove_check_material"
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_check_material_snapshots", {})
+            index = kwargs["definition"]["index"] if action == "set" else kwargs["index"]
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                records = self._parse(read())
+                if not isinstance(records, list) or any(not isinstance(item, dict) for item in records):
+                    raise ValueError("No valid check-material snapshot list")
+                if any(type(item.get("index")) is not int or item["index"] < 1 for item in records):
+                    raise ValueError("Invalid material ID in readback")
+                matches = [item for item in records if type(item.get("index")) is int and item["index"] == index]
+                if action == "set":
+                    if len(matches) != 1 or not self._equal_snapshot_value(matches[0], kwargs["definition"]):
+                        raise ValueError("Check material readback differs from the full definition")
+                elif matches:
+                    raise ValueError("Check material override still exists after reset")
+                return {"index": index, "overridden": action == "set", "definition": matches[0] if matches else None}
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_check_material_snapshots through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
+    def write_check_case_snapshot(self, action: str, **kwargs: Any) -> dict:
+        if action not in {"set", "remove"}:
+            raise ValueError("Unsupported check case action")
+        method = "set_check_case" if action == "set" else "remove_check_case_snapshot"
+        target = kwargs["definition"] if action == "set" else kwargs
+        family, index = target["family"], target["index"]
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_check_case_snapshots", {})
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                records = self._parse(read())
+                if not isinstance(records, list) or any(
+                    not isinstance(item, dict) or item.get("family") not in {"concrete", "seismic", "strengthening"}
+                    or type(item.get("index")) is not int or item["index"] < 1 for item in records
+                ):
+                    raise ValueError("No valid check-case snapshot list")
+                matches = [item for item in records if item["family"] == family and item["index"] == index]
+                if action == "set":
+                    if len(matches) != 1 or not self._equal_snapshot_value(matches[0], kwargs["definition"]):
+                        raise ValueError("Check case readback differs from the full definition")
+                elif matches:
+                    raise ValueError("Check case still exists after removal")
+                return {"family": family, "index": index, "exists": action == "set", "definition": matches[0] if matches else None}
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_check_case_snapshots through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
+    def _parse_model_stirrups(self, value: Any) -> dict:
+        from qiao_mcp.tools.check_schemas import CheckStirrupDefinition, ElementStirrupsDefinition
+
+        state = self._parse(value)
+        if not isinstance(state, dict) or state.keys() != {"definitions", "shear", "torsion"}:
+            raise ValueError("No complete base-model stirrup state")
+        if not isinstance(state["definitions"], list) or any(
+            not isinstance(state[family], list) for family in ("shear", "torsion")
+        ):
+            raise ValueError("Stirrup definitions and reference families must be lists")
+        definitions = [CheckStirrupDefinition.model_validate(item).model_dump(mode="json") for item in state["definitions"]]
+        if len({item["StirrupTypeId"] for item in definitions}) != len(definitions):
+            raise ValueError("Duplicate stirrup definition ID")
+        rows = ElementStirrupsDefinition.model_validate({key: state[key] for key in ("shear", "torsion")}).model_dump(mode="json")
+        validated = {"definitions": definitions, **rows}
+        if not self._equal_snapshot_value(state, validated):
+            raise ValueError("Stirrup readback contains coerced values")
+        return {"definitions": sorted(definitions, key=lambda item: item["StirrupTypeId"]),
+                **{key: sorted(rows[key], key=lambda row: row[0]) for key in ("shear", "torsion")}}
+
+    def write_check_stirrup_snapshot(self, **kwargs: Any) -> dict:
+        method = "set_check_stirrup"
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_model_stirrups", {})
+            before = self._parse_model_stirrups(read())
+            definition = kwargs["definition"]
+            source = kwargs.get("original_id") or definition["StirrupTypeId"]
+            if kwargs.get("original_id") is not None and not any(
+                item["StirrupTypeId"] == source for item in before["definitions"]
+            ):
+                raise ValueError("original_id does not identify an existing stirrup")
+            expected = {"definitions": sorted(
+                [item for item in before["definitions"] if item["StirrupTypeId"] != source] + [definition],
+                key=lambda item: item["StirrupTypeId"],
+            ), **{key: [[row[0], *[definition["StirrupTypeId"] if ref == source else ref for ref in row[1:]]]
+                       for row in before[key]] for key in ("shear", "torsion")}}
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                actual = self._parse_model_stirrups(read())
+                if not self._equal_snapshot_value(actual, expected):
+                    raise ValueError("Stirrup definition or element references differ from the requested change")
+                return actual
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_model_stirrups through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
+    def write_element_stirrups_snapshot(self, **kwargs: Any) -> dict:
+        method = "set_element_stirrups"
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_model_stirrups", {})
+            before = self._parse_model_stirrups(read())
+            expected = {"definitions": before["definitions"], **{
+                key: before[key] if kwargs.get(key) is None else sorted(kwargs[key], key=lambda row: row[0])
+                for key in ("shear", "torsion")}}
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                actual = self._parse_model_stirrups(read())
+                if not self._equal_snapshot_value(actual, expected):
+                    raise ValueError("Stirrup assignments or preserved definitions differ from the requested change")
+                return actual
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_model_stirrups through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
+    def _parse_section_reinforcements(self, value: Any) -> list[dict]:
+        from qiao_mcp.tools.check_schemas import SectionReinforcementDefinition
+
+        state = self._parse(value)
+        if not isinstance(state, list):
+            raise ValueError("No complete base-model section reinforcement list")
+        definitions = [SectionReinforcementDefinition.model_validate(item).model_dump(mode="json") for item in state]
+        if len({item["section_id_name"] for item in definitions}) != len(definitions):
+            raise ValueError("Duplicate section reinforcement identifier")
+        if not self._equal_snapshot_value(state, definitions):
+            raise ValueError("Section reinforcement readback contains coerced values")
+        return sorted(definitions, key=lambda item: item["section_id_name"])
+
+    def write_section_reinforcement_snapshot(self, action: str, **kwargs: Any) -> dict:
+        if action not in {"set", "remove"}:
+            raise ValueError("Unsupported section reinforcement action")
+        method = "set_section_reinforcement" if action == "set" else "remove_section_reinforcement_by_name"
+        name = kwargs["definition"]["section_id_name"] if action == "set" else kwargs["section_id_name"]
+        with self.operation_context("model_write"):
+            fn = self._validated_method("cdb", method, kwargs)
+            read = self._validated_method("cdb", "get_section_reinforcement_snapshots", {})
+            before = self._parse_section_reinforcements(read())
+            if action == "remove" and not any(item["section_id_name"] == name for item in before):
+                raise ValueError("The exact section reinforcement does not exist")
+            expected = [item for item in before if item["section_id_name"] != name]
+            if action == "set":
+                expected.append(kwargs["definition"])
+            expected.sort(key=lambda item: item["section_id_name"])
+            self._execute_model_command(fn, method, kwargs)
+            try:
+                actual = self._parse_section_reinforcements(read())
+                if not self._equal_snapshot_value(actual, expected):
+                    raise ValueError("Section reinforcement or unaffected definitions differ from the requested change")
+                return {"section_id_name": name, "exists": action == "set", "definitions": actual}
+            except Exception as exc:
+                raise RuntimeError(
+                    f"{method} was committed, but readback failed. Do not repeat the write; "
+                    "inspect cdb.get_section_reinforcement_snapshots through call_qtmodel_api "
+                    f"(写入已提交，但回读失败；请查询核对，勿重复写入): {exc}"
+                ) from exc
+
     def _resolve_api_object(self, api_object: str):
         obj = {"mdb": self._mdb, "odb": self._odb, "cdb": self._cdb}.get(api_object)
         if obj is None:
@@ -892,14 +1146,17 @@ class QtModelProvider(BridgeProvider):
             )
 
         if api_object == "mdb":
-            operation = (
-                "model_read"
-                if method.startswith(("get_", "query_", "calc_")) or method in self._API_MDB_READS
-                else "model_write"
-            )
+            if method == "update_to_post":
+                operation = "view"
+            elif method.startswith(("get_", "query_", "calc_")) or method in self._API_MDB_READS:
+                operation = "model_read"
+            else:
+                operation = "model_write"
         elif api_object == "cdb":
             if method in self._API_CDB_MODEL_WRITES:
                 operation = "model_write"
+            elif method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups", "get_section_reinforcement_snapshots"}:
+                operation = "model_read"
             else:
                 operation = "check_run" if method.startswith(("solve", "run", "do_")) else "check_write"
         elif method.startswith(("set_", "save_", "plot_", "change_", "display_", "reset_")):
@@ -929,6 +1186,8 @@ class QtModelProvider(BridgeProvider):
                 raise ValueError(
                     f"Arguments do not match (参数不匹配): {e}. Real signature (真实签名): {method}{sig}"
                 ) from e
+            if api_object == "mdb":
+                self._guard_stage_options(method, kwargs)
             if (
                 api_object == "mdb"
                 and operation == "model_write"
@@ -1114,7 +1373,30 @@ class QtModelProvider(BridgeProvider):
 
     def get_model_summary(self) -> dict[str, Any]:
         self._require_available()
+        if callable(self._model_query_method("get_model_summary")):
+            native = self._query_model("get_model_summary")
+            if not isinstance(native, dict) or native.get("error") or native.get("has_project") is False:
+                raise RuntimeError("get_model_summary returned no valid model summary")
+            names = {
+                "node_count": "nodes", "element_count": "elements", "material_count": "materials",
+                "section_count": "sections", "stage_count": "construction_stages",
+                "load_case_count": "load_cases", "structure_group_count": "structure_groups",
+                "boundary_group_count": "boundary_groups",
+            }
+            counts = native.get("counts", {})
+            if not isinstance(counts, dict):
+                raise RuntimeError("get_model_summary returned invalid counts")
+            normalized = {}
+            for field, key in names.items():
+                value = counts.get(key, native.get(field))
+                if type(value) is not int or value < 0:
+                    raise RuntimeError(f"get_model_summary missing/invalid count: {key}")
+                normalized[field] = value
+            return {**native, **normalized, "summary_source": "native"}
+        # Only SDK absence permits full-collection fallback. A broken native
+        # read must remain an error, not silently fetch an entire large model.
         return {
+            "summary_source": "legacy_collections",
             "node_count":            self._count(self.get_node_data()),
             "element_count":         self._count(self.get_element_data()),
             "material_count":        self._count(self.get_material_data()),
@@ -1185,8 +1467,14 @@ class QtModelProvider(BridgeProvider):
         return self._query_list(result, "get_material_data")
 
     def get_section_data(self, sec_id: int, position: int = 0) -> dict:
+        from qtmodel.core.qt_server import QtServer
+
         self._require_available()
-        result = self._query_model("get_section_data", sec_id, position=position)
+        # The desktop still reads the historical misspelling postion. Send both
+        # spellings so the requested end also survives a future desktop fix.
+        result = self._parse(QtServer.send_dict("GET-SECTION-DATA", {
+            "sec_id": sec_id, "position": position, "postion": position,
+        }))
         if not isinstance(result, dict):
             raise RuntimeError("get_section_data returned no valid section (截面查询无有效返回)")
         return result
@@ -1549,18 +1837,45 @@ class QtModelProvider(BridgeProvider):
 
     def update_node(self, node_id: int, **kwargs) -> None:
         self._require_available()
-        # qtmodel 的 update_node 会把未传入的坐标按默认值 1 整体下发，
-        # 部分更新会静默改写其余坐标；此处先读回当前坐标补齐缺省分量。
-        if not {"x", "y", "z"} <= kwargs.keys():
-            nodes = self.get_node_data(ids=node_id)
-            current = self._one_entity(nodes, node_id, "Node")
-            for axis in ("x", "y", "z"):
-                if axis not in kwargs:
-                    value = self._field(current, axis)
-                    if type(value) not in (int, float) or not math.isfinite(value):
-                        raise ValueError(f"Node {node_id} is missing coordinate {axis}; no update was sent")
-                    kwargs[axis] = value
-        self._mdb.update_node(node_id=node_id, **kwargs)
+        # UPDATE-NODE replaces the node without reconnecting existing elements
+        # on the desktop. Translate the existing node to preserve its references.
+        current = self._one_entity(self.get_node_data(ids=node_id), node_id, "Node")
+        offsets = []
+        for axis in ("x", "y", "z"):
+            value = self._field(current, axis)
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError(f"Node {node_id} is missing coordinate {axis}; no update was sent")
+            target = kwargs.get(axis, value)
+            if type(target) not in (int, float) or not math.isfinite(target):
+                raise ValueError(f"Node coordinate {axis} must be finite; no update was sent")
+            offsets.append(target - value)
+
+        new_id = kwargs.get("new_id", -1)
+        rename = None
+        rename_args = {"node_id": node_id, "new_id": new_id}
+        if new_id != -1 and new_id != node_id:
+            self._validate_ids(new_id, required=True)
+            # GET-NODE-DATA raises for an unused ID; the paged query reports it
+            # in missing_node_ids and lets us preflight a rename without writes.
+            page = self.query_model_data("nodes", node_ids=[new_id], limit=1)
+            candidates = page.get("items")
+            if not isinstance(candidates, list):
+                raise ValueError("Node query returned no items list; no update was sent")
+            if any(self._field(node, "node_id") == new_id for node in candidates):
+                raise ValueError(f"Node {new_id} already exists; no update was sent")
+            rename = self._validated_method("mdb", "update_node_id", rename_args)
+
+        if any(offsets):
+            self.move_nodes(node_id, *offsets)
+        if rename is not None:
+            try:
+                rename(**rename_args)
+            except Exception as exc:
+                raise RuntimeError(
+                    "Node renumbering failed; coordinates may already have changed. "
+                    "Read nodes and elements before retrying "
+                    f"(改号失败，坐标可能已更新；请先回读，勿自动重试): {exc}"
+                ) from exc
 
     def update_node_id(self, node_id: int, new_id: int) -> None:
         self._require_available()
@@ -1586,7 +1901,12 @@ class QtModelProvider(BridgeProvider):
     def move_nodes(self, ids: Any, offset_x: float = 0, offset_y: float = 0, offset_z: float = 0) -> None:
         self._require_available()
         ids = self._validate_ids(ids, required=True)
-        self._mdb.move_nodes(ids=ids, offset_x=offset_x, offset_y=offset_y, offset_z=offset_z)
+        if any(type(v) not in (int, float) or not math.isfinite(v) for v in (offset_x, offset_y, offset_z)):
+            raise ValueError("Node offsets must be finite; no update was sent")
+        # Legacy MOVE-NODES can report success without moving anything. This
+        # compound command also keeps elements attached and disables splitting.
+        options = {"node_ids": ids, "dx": offset_x, "dy": offset_y, "dz": offset_z}
+        self._validated_method("mdb", "translate_nodes", options)(**options)
 
     def update_element(self, old_id: int, **kwargs) -> None:
         self._require_available()
@@ -1654,9 +1974,18 @@ class QtModelProvider(BridgeProvider):
         self._mdb.update_frame_section(ids=ids, sec_id=sec_id)
 
     def update_element_beta(self, ids: Any, beta: float) -> None:
+        from qtmodel.core.data_helper import QtDataHelper
+        from qtmodel.core.qt_server import QtServer
+
         self._require_available()
         ids = self._validate_ids(ids, required=True)
-        self._mdb.update_element_beta(ids=ids, beta=beta)
+        if type(beta) not in (int, float) or not math.isfinite(beta):
+            raise ValueError("Element beta must be finite")
+        # The desktop route reads beta. qtmodel 2.9.3 sends beta_angle instead,
+        # which silently resets the selected elements to zero (live verified).
+        QtServer.send_dict("UPDATE-ELEMENT-BETA", {
+            "ids": QtDataHelper.parse_ids_to_array(ids), "beta": beta,
+        })
 
     def update_element_node(self, element_id: int, node_ids: list) -> None:
         self._require_available()
@@ -1683,9 +2012,42 @@ class QtModelProvider(BridgeProvider):
 
     def remove_elements(self, ids: Any = None, remove_free: bool = False) -> None:
         self._require_available()
+        if type(remove_free) is not bool:
+            raise ValueError("remove_free must be a boolean")
         if ids is not None:
             ids = self._validate_ids(ids)
-        elif remove_free:
+        if not remove_free:
+            from qtmodel.core.data_helper import QtDataHelper
+
+            # REMOVE-ELEMENTS deletes orphaned endpoints even when remove_free
+            # is false on the current desktop. Precise object deletion retains
+            # the actual nodes and their boundary/load/group references.
+            delete = getattr(self._mdb, "delete_model_object", None)
+            if not callable(delete):
+                raise ValueError(
+                    "Preserving nodes requires qtmodel delete_model_object "
+                    "(保留节点需要支持精确对象删除的 qtmodel/桥通版本)"
+                )
+            records = self.get_element_data(ids=ids)
+            existing = [self._field(row, "index") if self._field(row, "index") is not None
+                        else self._field(row, "element_id") for row in records]
+            if existing:
+                existing = self._validate_ids(existing, required=True)
+            selected = QtDataHelper.parse_ids_to_array(ids) if ids is not None else existing
+            missing = sorted(set(selected) - set(existing))
+            if missing:
+                raise ValueError(f"Elements not found; nothing deleted (单元不存在，未删除): {missing}")
+            for index in dict.fromkeys(selected):
+                try:
+                    delete(object_type="element", index=index)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Deletion failed at element {index}; earlier deletions may be pending "
+                        "or applied. Inspect the model before retrying "
+                        "(删除可能已部分写入，请检查模型后再操作)"
+                    ) from exc
+            return
+        if ids is None:
             # The SDK's ids=None branch omits remove_free entirely. Resolve the
             # actual selection so the requested free-node cleanup is transmitted.
             records = self.get_element_data()
@@ -1694,19 +2056,19 @@ class QtModelProvider(BridgeProvider):
             if not ids:
                 return
             ids = self._validate_ids(ids, required=True)
-        if ids is not None:
-            self._mdb.remove_elements(ids=ids, remove_free=remove_free)
-        else:
-            self._mdb.remove_elements(remove_free=remove_free)
+        self._mdb.remove_elements(ids=ids, remove_free=True)
 
-    def merge_nodes(self, ids: Any = None, tolerance: float = 1e-4) -> None:
+    def merge_nodes(self, ids: Any = None, tolerance: float = 1e-4, *, accept_warnings: bool = False) -> None:
         self._require_available()
+        if type(accept_warnings) is not bool:
+            raise ValueError("accept_warnings 必须为布尔值")
+        options = self._optional_mdb_parameter("merge_nodes", "accept_warnings", True) if accept_warnings else {}
         if ids is not None:
             ids = self._validate_ids(ids)
         if ids is not None:
-            self._mdb.merge_nodes(ids=ids, tolerance=tolerance)
+            self._mdb.merge_nodes(ids=ids, tolerance=tolerance, **options)
         else:
-            self._mdb.merge_nodes(tolerance=tolerance)
+            self._mdb.merge_nodes(tolerance=tolerance, **options)
 
 
     def add_general_support(
@@ -1865,11 +2227,17 @@ class QtModelProvider(BridgeProvider):
 
     def add_tendon_2d(self, name: str, property_name: str, **kwargs) -> None:
         self._require_available()
+        # The SDK documents +X as the straight-positioning default but sends
+        # null, which QiaoTong 26.1.116.1015 dereferences during creation.
+        if kwargs.get("position_type", 1) == 1 and kwargs.get("tendon_direction") is None:
+            kwargs["tendon_direction"] = (1.0, 0.0, 0.0)
         self._mdb.add_tendon_2d(name=name, property_name=property_name, **kwargs)
         self.update_model()
 
     def add_tendon_3d(self, name: str, **kwargs) -> None:
         self._require_available()
+        if kwargs.get("position_type", 1) == 1 and kwargs.get("tendon_direction") is None:
+            kwargs["tendon_direction"] = (1.0, 0.0, 0.0)
         self._mdb.add_tendon_3d(name=name, **kwargs)
         self.update_model()
 
@@ -1890,6 +2258,57 @@ class QtModelProvider(BridgeProvider):
 
     # ── Construction Stage Operations ──────────────────────────────────
 
+    def _guard_stage_options(self, method: str, kwargs: dict) -> None:
+        """Keep unsupported stage writes blocked, including through the gateway."""
+        validate_stage_input(method, kwargs)
+        if method == "update_construction_stage" and kwargs.get("sub_steps") is None:
+            self._guard_stage_update_substeps(kwargs["name"])
+        if method != "merge_all_stages" and not (
+            method in {"add_construction_stage", "update_construction_stage"}
+            and kwargs.get("sub_steps") is not None
+        ):
+            return
+        server = self.get_connection_status().get("server") or {}
+        capability = server.get("construction_stage_definition")
+        if type(capability) is not int or capability != 1:
+            raise ValueError(
+                "STAGE_DEFINITION_UNAVAILABLE: 当前桥通未声明完整施工阶段写入能力；"
+                "子步写入和阶段合并暂不可用，本次未发送命令。"
+                "阶段删除仍须满足已安装 SDK 的能力检查和删除接口的依赖检查。"
+            )
+
+    def _guard_stage_update_substeps(self, name: str) -> None:
+        """Refuse ordinary replacement if native sub-steps could be lost."""
+        try:
+            names = self._parse(self._validated_method("mdb", "get_stage_names", {})())
+            if not isinstance(names, list) or any(not isinstance(item, str) for item in names):
+                raise ValueError("阶段名称列表格式无效")
+            matches = [index + 1 for index, item in enumerate(names) if item == name]
+            if len(matches) != 1:
+                raise ValueError("阶段名称未匹配唯一已有阶段")
+            stage_id = matches[0]
+            arguments = {"stage_id": stage_id}
+            read = self._validated_method("mdb", "get_construction_stage_definition", arguments)
+            definition = self._parse(read(**arguments))
+            if (
+                not isinstance(definition, dict)
+                or type(definition.get("schema")) is not int or definition["schema"] != 1
+                or type(definition.get("stage_id")) is not int or definition["stage_id"] != stage_id
+                or definition.get("name") != name
+                or not isinstance(definition.get("sub_steps"), list)
+            ):
+                raise ValueError("无法确认目标阶段的原生子步骤；阶段定义无效或已变化")
+        except Exception as exc:
+            raise RuntimeError(
+                "STAGE_UPDATE_READBACK_UNAVAILABLE: 无法确认普通更新不会清空已有子步骤；"
+                f"本次未发送更新或提交。请先确认完整阶段读回可用：{exc}"
+            ) from exc
+        if definition["sub_steps"]:
+            raise ValueError(
+                "STAGE_SUBSTEPS_UPDATE_UNAVAILABLE: 该阶段已有子步骤，当前 API 的普通更新会清空它们；"
+                "本次未发送更新或提交。请等待 API 修复；MCP 不会自动清空或重写这些子步骤。"
+            )
+
     def add_construction_stage(
         self, name: str, duration: float, *, sub_steps: list[float] | None = None, **kwargs
     ) -> None:
@@ -1904,11 +2323,13 @@ class QtModelProvider(BridgeProvider):
                     "add_construction_stage; upgrade qtmodel (旧版会截断小数工期，请升级)"
                 ) from exc
         options = self._optional_mdb_parameter("add_construction_stage", "sub_steps", sub_steps)
+        self._guard_stage_options("add_construction_stage", {"name": name, "duration": duration, **options, **kwargs})
         self._mdb.add_construction_stage(name=name, duration=duration, **options, **kwargs)
         self.update_model()
 
     def merge_all_stages(self, name: str, **kwargs) -> None:
         self._require_available()
+        self._guard_stage_options("merge_all_stages", kwargs)
         self._mdb.merge_all_stages(name=name, **kwargs)
         self.update_model()
 
@@ -1920,8 +2341,20 @@ class QtModelProvider(BridgeProvider):
     def update_construction_stage(
         self, name: str, *, sub_steps: list[float] | None = None, **kwargs
     ) -> None:
+        import inspect
+
         self._require_available()
         options = self._optional_mdb_parameter("update_construction_stage", "sub_steps", sub_steps)
+        self._guard_stage_options("update_construction_stage", {"name": name, **options, **kwargs})
+        # The desktop UPDATE route enumerates these string lists without a
+        # null check. The SDK serializes omitted arguments as null, so even a
+        # duration-only update fails. Send empty definitions for absent lists;
+        # keep explicit selections and SDKs without these parameters intact.
+        parameters = inspect.signature(self._mdb.update_construction_stage).parameters
+        accepts_keywords = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+        for field in ("delete_structures", "delete_boundaries", "temp_loads"):
+            if kwargs.get(field) is None and (field in parameters or accepts_keywords):
+                kwargs[field] = []
         self._mdb.update_construction_stage(name=name, **options, **kwargs)
         self.update_model()
 
@@ -1965,24 +2398,29 @@ class QtModelProvider(BridgeProvider):
     ) -> None:
         """Add a lumped nodal mass in QiaoTong's native field layout.
 
-        qtmodel 的 mass_info 是 (平动质量, 绕X, 绕Y, 绕Z 转动惯量)，并非 2.8.2
-        docstring 自称"示例"的 (mx, my, mz, mrx)——桥通 C# 导出日志、
-        get_node_mass_data 的返回说明与 2.9 docstring 三方一致。旧格式只有一个平动
-        质量；2.9 起可另传 mass_xyz=(mX, mY, mZ) 表达各向不同的平动质量，导出日志中
-        此时 mass_info 首项取 mZ。
-
-        三向相等时始终走旧格式（任何版本的桥通都认）；三向不等时必须由 qtmodel 提供
-        mass_xyz，旧版直接拒绝，而不是把三个值静默合并成一个。
+        mass_info uses (mZ, rotationX, rotationY, rotationZ). Send mass_xyz
+        explicitly when supported, including isotropic masses. The live-tested
+        26.1.116.1015 desktop ignores mass_xyz and writes only Z; reject X/Y
+        requests on that build before mutating instead of reporting success.
         """
         self._require_available()
         mass_x, mass_y, mass_z = mass_xyz
+        bound = self._operation_snapshot.get()
+        snapshot = bound[1] if bound and bound[0] == id(self) else self.get_model_state()
+        server = snapshot.get("server") or {}
+        if server.get("software_version") == "26.1.116.1015" and (mass_x or mass_y):
+            raise ValueError(
+                "QiaoTong 26.1.116.1015 discards X/Y nodal masses; no mass was written. "
+                "Update the desktop to assign these components "
+                "(当前桥通忽略 X/Y 节点质量，已在写入前拒绝；请更新桌面程序)"
+            )
         options: dict[str, Any] = {}
-        if not (mass_x == mass_y == mass_z):
-            try:
-                options = self._optional_mdb_parameter(
-                    "add_nodal_mass", "mass_xyz", [mass_x, mass_y, mass_z]
-                )
-            except ValueError as exc:
+        try:
+            options = self._optional_mdb_parameter(
+                "add_nodal_mass", "mass_xyz", [mass_x, mass_y, mass_z]
+            )
+        except ValueError as exc:
+            if not (mass_x == mass_y == mass_z):
                 raise ValueError(
                     "Direction-specific translational masses need a qtmodel build whose "
                     "add_nodal_mass accepts mass_xyz (2.9.0+); older builds carry one "
@@ -2016,6 +2454,50 @@ class QtModelProvider(BridgeProvider):
         self._require_available()
         self._mdb.add_time_history_case(**kwargs)
         self.update_model()
+
+    def ensure_analysis_job_supported(self, kind: str, show_view: bool = False) -> None:
+        """Check durable submission requirements before any model mutation."""
+        import inspect
+
+        from qtmodel.core.qt_server import QtServer
+
+        self._require_available()
+        if not callable(getattr(QtServer, "require_model_instance", None)):
+            raise ValueError("SDK has no model instance guard; use legacy run tools")
+        names = ("do_solve", "get_solve_status") if kind == "analysis" else (
+            "import_concrete_check_case", "solve_concrete_check", "get_concrete_check_solve_status",
+        )
+        obj = self._mdb if kind == "analysis" else self._cdb
+        for name in names:
+            if not callable(getattr(obj, name, None)):
+                raise ValueError(f"SDK has no {name}")
+        if show_view and "show_view" not in inspect.signature(self._mdb.do_solve).parameters:
+            raise ValueError("SDK does not support show_view")
+
+    def get_analysis_job_status(self, kind: str) -> dict:
+        """Read latest native solve status; the job layer verifies its identity."""
+        self._require_available()
+        fn = self._mdb.get_solve_status if kind == "analysis" else self._cdb.get_concrete_check_solve_status
+        status = self._parse(fn(read_timeout=30))
+        if not isinstance(status, dict):
+            raise ValueError("Invalid native task status")
+        return status
+
+    def start_analysis_job(self, kind: str, name: str = "", show_view: bool = False) -> dict:
+        """Submit once; do not wait in Python or claim an existing solve as new."""
+        previous = self.get_analysis_job_status(kind)
+        if previous.get("is_running") is True or previous.get("state") == "running":
+            raise ValueError("A desktop solve is already running; inspect it before submitting")
+        if kind == "analysis":
+            options = {"show_view": True} if show_view else {}
+            status = self._mdb.do_solve(sync=False, wait=False, read_timeout=30, **options)
+        else:
+            self._cdb.import_concrete_check_case(case_name=name)
+            status = self._cdb.solve_concrete_check(wait=False, read_timeout=30)
+        status = self._parse(status)
+        if not isinstance(status, dict) or status.get("started_at") == previous.get("started_at"):
+            raise ValueError("No fresh solve identity in the submission receipt")
+        return status
 
     def run_analysis(self, read_timeout: int = 3600, show_view: bool = False) -> Any:
         """启动后台求解并轮询至任务真正结束，返回 qtmodel 给出的最终状态。
@@ -2187,7 +2669,26 @@ class QtModelProvider(BridgeProvider):
 
     def get_node_mass_data(self, *args, **kwargs):
         self._require_available()
-        return self._query_model("get_node_mass_data", *args, **kwargs)
+        from qtmodel.core.qt_server import QtServer
+
+        # The desktop can encode the four legacy values as a .NET tuple.
+        # qtmodel 2.9.3's NodalMass constructor calls list(dict), losing all
+        # numeric values and returning Item1...Item4 instead. Normalize the
+        # wire reply before that constructor; do not invent missing Y/Z masses.
+        rows = self._query_list(
+            self._parse(QtServer.send_dict("GET-NODE-MASS-DATA", None)),
+            "get_node_mass_data",
+        )
+        normalized = []
+        for row in rows:
+            mass_info = row.get("mass_info")
+            if isinstance(mass_info, dict):
+                keys = [f"Item{i}" for i in range(1, 5)]
+                if set(mass_info) != set(keys):
+                    raise ValueError("Unrecognized nodal mass tuple (无法识别节点质量字段)")
+                row = {**row, "mass_info": [mass_info[key] for key in keys]}
+            normalized.append(row)
+        return normalized
 
     def get_nodal_force_load_data(self, *args, **kwargs):
         self._require_available()
@@ -2300,6 +2801,8 @@ class QtModelProvider(BridgeProvider):
 
     def reset_display(self) -> None:
         self._require_available()
+        # Native RESET-DISPLAY clears overlays but keeps the visibility filter.
+        self._odb.activate_structure()
         self._odb.reset_display()
 
     def set_unit(self, unit_force: str = 'KN', unit_length: str = 'MM') -> None:
@@ -2391,6 +2894,23 @@ class QtModelProvider(BridgeProvider):
                 kwargs["component"] = component
         arguments = {"file_path": "", **kwargs}
         method = self._validated_method("odb", method_name, arguments)
+        if result_type == "modal":
+            # On 26.1.116.1015 the plot route can terminate the desktop when
+            # its modal data is unavailable, even when a result file exists.
+            # Check the selected family/order through the read-only route first.
+            query_name = (
+                "get_vibration_modal_results" if mode_kind == 1
+                else "get_buckling_modal_results"
+            )
+            query = self._validated_method("odb", query_name, {"mode": mode})
+            try:
+                modal_data = self._query_list(self._parse(query(mode=mode)), query_name)
+            except Exception as exc:
+                raise ValueError(
+                    f"Modal data is unavailable; no plot was requested (振型数据不可读，未执行绘图): {exc}"
+                ) from exc
+            if not modal_data:
+                raise ValueError("Modal data is empty; no plot was requested (振型数据为空，未执行绘图)")
         return self._save_png_result(method(**arguments), file_path)
 
     # ── Validation ─────────────────────────────────────────────────────
@@ -2455,10 +2975,11 @@ class QtModelProvider(BridgeProvider):
         max_wait: float | None = None,
         poll_interval: float = 5.0,
     ) -> Any:
-        """同步指定检算工况后启动检算；返回启动或等待结束后的原生状态。
+        """导入指定检算工况后启动检算；返回启动或等待结束后的原生状态。
 
         2.5.0 起 solve_concrete_check 不再接受 name，改为对"当前检算数据"求解，
         故先用 import_concrete_check_case 把目标工况同步为当前 CSAN 检算数据。
+        桌面可能复用已有检算文件；此处不保证重建修改后的模型检算定义。
         旧版等待器在 is_running=False 时直接返回，失败/取消也可能不抛错；
         调用方必须核对返回状态后再报告成功。
         """
@@ -2584,16 +3105,18 @@ class QtModelProvider(BridgeProvider):
                 combine_type=kwargs.get("combine_type", 1),
                 specific_load_type_name=kwargs.get("name", ""),
             ))
-        if kind == "shear_stirrup":
-            ele_id = kwargs.get("element_id")
-            return self._parse(self._cdb.get_element_shear_stirrup_data(
-                ele_id=-1 if ele_id is None else ele_id
-            ))
-        if kind == "torsion_stirrup":
-            ele_id = kwargs.get("element_id")
-            return self._parse(self._cdb.get_element_torsion_stirrup_data(
-                ele_id=-1 if ele_id is None else ele_id
-            ))
+        if kind in {"shear_stirrup", "torsion_stirrup"}:
+            element_id = kwargs.get("element_id")
+            method = getattr(self._cdb, f"get_element_{kind}_data")
+            records = self._parse(method(ele_id=-1 if element_id is None else element_id))
+            if records is None or element_id is None or element_id <= 0:
+                return records
+            if not isinstance(records, list) or any(
+                not isinstance(record, dict) or type(record.get("ele_id")) is not int
+                for record in records
+            ):
+                raise RuntimeError("Cannot verify selected element in stirrup data (无法核实箍筋记录的单元编号)")
+            return [record for record in records if record["ele_id"] == element_id]
         raise ValueError(f"unknown check data kind: {kind}")
 
     # 分析设置：kind → qtmodel update 方法；参数原样透传（原生 mm/MPa）

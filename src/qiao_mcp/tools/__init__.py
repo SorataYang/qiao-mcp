@@ -11,15 +11,26 @@ import math
 from contextvars import copy_context
 from typing import Any, Literal, get_args
 
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import Context, MCPServer
 
 from qiao_mcp.providers import BridgeProvider
+from qiao_mcp.results import data_result
+from qiao_mcp.stage_contract import (
+    StageInsertionIndex,
+    StageName,
+    StageNumber,
+    StagePairRow,
+    StageRelease,
+    StageStructureRow,
+)
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
 from qiao_mcp.tools.schemas import (
     CurvePoints,
+    DataResult,
     FiniteNumber,
     FiveNumbers,
     FourNumbers,
+    FullSectionProperties,
     FunctionReference,
     LoadCaseKind,
     LoadCombinationItem,
@@ -27,6 +38,8 @@ from qiao_mcp.tools.schemas import (
     NonnegativeNumber,
     PositiveInteger,
     PositiveNumber,
+    QueryName,
+    QueryNames,
     SectionLoop,
     SectionProperties,
     SelectedIds,
@@ -89,7 +102,7 @@ def _closed_polygon_loops(loops: dict[str, list[list[float]]]) -> dict[str, list
     return closed
 
 
-def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
+def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
     """Register all modeling-related MCP tools."""
 
     @mcp.tool()
@@ -539,8 +552,8 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
 
         Writes the case and refreshes the model, returning its requested name
         and type. No force, stage activation or solve is included. Naming a case
-        "自重" does not generate self-weight: configure set_self_weight_stage
-        and merge_operation_stage for that workflow.
+        "自重" does not generate self-weight: activate structure groups through
+        add_construction_stage and configure set_self_weight_stage.
 
         Args:
             name: Load case name (工况名称, e.g. "二期恒载", "风荷载")
@@ -1061,7 +1074,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         try:
             provider.add_section(
                 name=name,
-                sec_type="线宽",
+                sec_type="自定义线宽截面",
                 sec_info=[],
                 sec_lines=sec_lines
             )
@@ -1078,7 +1091,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         ix: float,
         iy: float,
         iz: float,
-        sec_property: list[float] | None = None
+        sec_property: FullSectionProperties | None = None
     ) -> str:
         """
         Create a section directly from its pre-calculated properties (通过截面特性直接创建截面).
@@ -1096,20 +1109,24 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
             ix: Torsional constant (扭转惯性矩 Ixx)
             iy: Moment of inertia about y-axis (抗弯惯性矩 Iyy)
             iz: Moment of inertia about z-axis (抗弯惯性矩 Izz)
-            sec_property: Complete native property vector; current SDK accepts
-                26 or 29 values in its UI/export order. When None, this wrapper
+            sec_property: Complete native property vector: creation requires
+                29 values in the UI/export order. When None, this wrapper
                 builds [area,0,0,ix,iy,iz] + 23 zeros; verify omitted properties
                 before analysis. A supplied list takes precedence over scalars.
-                (原生26/29项；省略时仅填面积/惯性矩，其余补零，不代表完整工程截面特性)
+                (创建要求完整29项；省略时仅填面积/惯性矩，其余补零，不代表完整工程截面特性)
         """
         try:
             if sec_property is None:
                 sec_property = [area, 0, 0, ix, iy, iz] + [0] * 23
+            if len(sec_property) != 29:
+                raise ToolInputError("Property-only section creation requires 29 property values")
 
             provider.add_section(
                 name=name,
-                sec_type="任意",
-                sec_info=[],
+                sec_type="自定义特性截面",
+                # The desktop initializes property-only sections from sec_info;
+                # sec_property alone only supplies the property override.
+                sec_info=sec_property,
                 sec_property=sec_property
             )
             return f"Successfully created property-based section '{name}'"
@@ -1615,9 +1632,9 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         （桥通中自重不是荷载工况，由施工阶段对各结构组的"计自重阶段号"控制，
         求解器按 截面面积 × 材料容重 × 重力加速度 自动计算。）
 
-        For a single-stage / one-shot (一次成桥) model, self-weight is handled when
-        you merge stages via merge_operation_stage — you usually do NOT need this tool.
-        Use it only to override which stage accounts for a group's self-weight.
+        For a single-stage model, specify self-weight in add_construction_stage
+        or use this tool to change the group's assignment. Stage merging requires
+        full desktop capability and is unavailable on the current restricted API.
 
         Args:
             stage_name: Construction stage name (施工阶段名)
@@ -1702,7 +1719,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         When to use vs. siblings: point loads on nodes here; loads spread along
         a beam → apply_beam_distributed_load; a prescribed settlement instead of
         a force → add_support_settlement; automatic structural self-weight →
-        set_self_weight_stage and merge_operation_stage.
+        add_construction_stage and set_self_weight_stage.
 
         (向工况 case_name 的每个指定节点添加集中荷载并刷新模型；需先用
         create_load_case 建好工况。整体 Z 向上时，向下的 fz 取负；不换算单位，
@@ -1710,7 +1727,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         重复前回读，修改已知编号可经网关调 update_nodal_force。返回确认消息，
         不含反力或荷载编号。节点集中力、沿梁分布力、强制沉降分别选本工具、
         apply_beam_distributed_load、add_support_settlement；自动自重通过
-        set_self_weight_stage 和 merge_operation_stage 配置。)
+        add_construction_stage 和 set_self_weight_stage 配置。)
 
         Args:
             node_id: Node ID(s) — int, list, or "XtoYbyN" range string
@@ -2377,6 +2394,12 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         qtmodel 2.9+ and are rejected on older builds rather than merged.
         rot_x / rot_y / rot_z are rotational mass moments of inertia.
 
+        Desktop 26.1.116.1015 ignores the X/Y inputs even with qtmodel 2.9.3.
+        Requests with nonzero X/Y mass, including mass alone, are rejected
+        before writing on that build. A deliberately vertical-only mass uses
+        mass=0 and mass_z; upgrading the desktop is required for X/Y components.
+        (已实测该桌面版本丢失 X/Y 质量，因此写入前拒绝；仅竖向质量可用 mass_z。)
+
         Create mass before the relevant vibration/dynamic analysis; to include
         eigenvalue analysis use configure_analysis(do_vibration=True). This
         tool returns a confirmation and does not start a solve. Mass from dead load is usually
@@ -2703,9 +2726,13 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
 
     @mcp.tool()
     def update_bulking_setting(
+        variable_cases: QueryNames,
         do_analysis: bool = True,
-        mode_count: int = 3,
+        mode_count: PositiveInteger = 3,
         stage_id: int = -1,
+        constant_cases: list[QueryName] | None = None,
+        calculate_kind: Literal[1, 2] = 1,
+        stressed: bool = True,
     ) -> str:
         """
         Configure linear buckling analysis (屈曲分析设定；方法名 bulking 为历史拼写).
@@ -2714,31 +2741,24 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         run_analysis afterwards. The misspelling "bulking" is the upstream
         method name; renaming it would break existing callers.
 
-        LIMITATION — this tool exposes only the three basic switches. The
-        load-case assignment (constant_cases / variable_cases), whether
-        self-weight is treated as constant or variable, and whether the
-        prestressed or unstressed geometry is used, are reachable only via
-        the escape hatch:
-        call_qtmodel_api(api_object="mdb", method="update_bulking_setting",
-                         kwargs={"variable_cases": ["工况1"], "calculate_kind": 1,
-                                 "stressed": True, ...}).
-        Without at least one variable_cases name, a buckling run typically has
-        nothing to vary.
+        Supply at least one existing ordinary static case in variable_cases.
+        QiaoTong requires this list even when do_analysis=False; an empty or
+        omitted list cannot disable analysis through this setting route.
+        constant_cases is the complete fixed-load selection; omission clears it.
+        calculate_kind classifies self-weight, while stressed selects the
+        stressed or unstressed reference geometry.
 
-        (写模型。打开分析开关并不求解——之后还要调 run_analysis。"bulking" 是上游
-        方法名的历史拼写，改名会破坏已有调用。局限：本工具只暴露三个基本开关；
-        荷载工况分配(constant_cases / variable_cases)、恒载归为不变还是可变、
-        以及采用预应力还是无应力几何，都需经逃生舱设置。不指定 variable_cases
-        时屈曲分析通常没有可变荷载。)
+        (须提供至少一个已有普通静力工况作为可变荷载；关闭分析时桌面仍要求此列表。
+        constant_cases 为完整不变荷载列表，省略则清空；其余选项控制自重归类及基准状态。)
 
         Use configure_analysis for the other global solve switches, or
-        update_construction_stage to change a stage's contents. This sends SDK
-        defaults for unexposed buckling fields without reading/merging previous
-        settings; do not assume an earlier gateway configuration is preserved.
-        Returns a confirmation (区别于全局分析开关和阶段内容修改；未暴露字段沿用 SDK
-        默认值，不回读合并，不能保证保留此前网关设置，返回确认消息).
+        update_construction_stage to change a stage's contents. This replaces
+        the full buckling definition without reading/merging previous settings.
+        Returns a confirmation (整体替换屈曲设置，不回读合并；返回确认消息，不启动求解).
 
         Args:
+            variable_cases: Nonempty list of existing ordinary static case names
+                whose load factors vary (可变荷载工况，至少一个；关闭分析时也必填).
             do_analysis: Enable linear buckling analysis (是否进行线性屈曲分析)
             mode_count: Number of buckling modes to compute, must be positive
                         (屈曲模态数，须为正整数)
@@ -2748,10 +2768,21 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
                       (最后施工阶段，不是基本模型);
                       a positive integer must already exist
                       (正整数必须对应已有阶段)
+            constant_cases: Complete fixed ordinary static case names; None or []
+                clears the selection (完整不变荷载列表，省略或空列表均清空).
+            calculate_kind: Self-weight classification: 1=fixed, 2=variable
+                (自重归类：1不变荷载，2可变荷载).
+            stressed: True uses the stressed base-stage state; False uses its
+                unstressed state (是否采用基准阶段末受力状态).
         """
         try:
+            if not variable_cases or any(not name.strip() for name in variable_cases):
+                raise ToolInputError("variable_cases requires existing static case names (可变荷载工况不能为空)")
             provider.update_bulking_setting(
-                do_analysis=do_analysis, mode_count=mode_count, stage_id=stage_id
+                do_analysis=do_analysis, mode_count=mode_count, stage_id=stage_id,
+                variable_cases=variable_cases,
+                constant_cases=[] if constant_cases is None else constant_cases,
+                calculate_kind=calculate_kind, stressed=stressed,
             )
             return "Successfully updated buckling analysis settings (成功设定屈曲分析)"
         except ToolError:
@@ -2761,29 +2792,38 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
 
     @mcp.tool()
     def add_construction_stage(
-        name: str,
-        duration: NonnegativeNumber,
-        active_structures: list[list] | None = None,
-        active_boundaries: list[list] | None = None,
-        active_loads: list[list] | None = None,
-        sub_steps: list[NonnegativeNumber] | None = None,
+        name: StageName,
+        duration: StageNumber,
+        active_structures: list[StageStructureRow] | None = None,
+        active_boundaries: list[StagePairRow] | None = None,
+        active_loads: list[StagePairRow] | None = None,
+        sub_steps: list[StageNumber] | None = None,
+        delete_structures: list[StageName] | None = None,
+        delete_boundaries: list[StageName] | None = None,
+        delete_loads: list[StagePairRow] | None = None,
+        temp_loads: list[StageName] | None = None,
+        index: StageInsertionIndex = -1,
+        tendon_cancel_loss: StageNumber = 0,
+        constraint_cancel_type: StageRelease = 2,
     ) -> str:
         """
         Add a construction stage and say what becomes active in it
         (添加施工阶段并指定其激活内容).
 
-        Appends a stage after the existing ones and refreshes the model. Every
+        Appends a stage by default or inserts at index, then refreshes the model. Every
         group named here must already exist (create_structure_group /
         create_boundary_group / create_load_group). Stages are cumulative: what a
         stage activates stays active in later stages unless deactivated.
 
-        LIMITATION — this tool can only ACTIVATE. Deactivation (钝化) of
-        structure, boundary and load groups, temporary loads, and the two
-        release-behaviour settings are not exposed, so falsework removal or
-        temporary-support release cannot be modelled through it. Use the escape
-        hatch for those: call_qtmodel_api(api_object="mdb",
-        method="add_construction_stage", kwargs={..., "delete_structures": [...],
-        "delete_boundaries": [...], "delete_loads": [...], "temp_loads": [...]}).
+        delete_structures, delete_boundaries and delete_loads deactivate groups
+        in this stage, retaining their model definitions. Temporary loads and
+        release-behaviour settings are forwarded to the existing API.
+        Structure rows must contain exactly four values; boundary/load rows
+        exactly two. Invalid rows and index=0 are rejected before sending.
+        sub_steps (including []) requires SDK support AND the desktop capability
+        construction_stage_definition=1. The current restricted API cannot write
+        sub-steps; omit this option. Read the resulting full definition through
+        call_qtmodel_api with mdb.get_construction_stage_definition(stage_id=...).
 
         When to use vs. siblings: creating a stage here; editing one that exists
         → update_construction_stage; deleting → remove_construction_stage;
@@ -2792,10 +2832,8 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         on with configure_analysis(do_construction_stage=True).
 
         (在已有阶段之后追加一个阶段并刷新模型。此处引用的每个组都须已存在。阶段是累积的：
-        某阶段激活的内容在后续阶段保持激活，除非被钝化。局限：本工具只能"激活"。结构组/
-        边界组/荷载组的钝化、临时荷载、以及两个释放行为设置都未暴露，因此支架拆除、
-        临时支座释放无法经本工具表达，需经逃生舱调 add_construction_stage 并传
-        delete_structures / delete_boundaries / delete_loads / temp_loads。
+        某阶段激活的内容在后续阶段保持激活，除非被钝化。支持结构组/边界组/荷载组
+        的钝化、临时荷载及释放行为参数。当前 API 不支持写入子步，请省略 sub_steps。
         选型：建阶段用本工具；改已有阶段用 update_construction_stage；删用
         remove_construction_stage；合并为运营阶段用 merge_operation_stage。
         还须用 configure_analysis(do_construction_stage=True) 打开施工阶段分析。)
@@ -2812,8 +2850,17 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
                       builds are rejected rather than silently truncating the value
                       (时长，单位天，支持小数；旧版不支持时明确报错，不截断)
             sub_steps: Sub-step durations in days, e.g. [0.25, 1.5]. None omits the
-                       option; [] explicitly supplies no sub-steps. Requires a
-                       supporting qtmodel build (子步时长列表；省略保持旧行为，需新版)
+                       option; any list requires construction_stage_definition=1
+                       and SDK support (子步需桥通完整阶段能力；当前 API 请省略)
+            delete_structures: Structure group names to deactivate (钝化结构组名称)
+            delete_boundaries: Boundary group names to deactivate (钝化边界组名称)
+            delete_loads: Load groups to deactivate [[name, time], ...],
+                          0=start, 1=end (钝化荷载组，0=开始，1=结束)
+            temp_loads: Temporary load group names (临时荷载组名称)
+            index: One-based insertion position; -1 appends (插入阶段号，从1开始；-1追加)
+            tendon_cancel_loss: Prestress loss on tendon deactivation (钝化预应力损失)
+            constraint_cancel_type: Deactivated beam-end release method,
+                                    1=deformation, 2=unstressed (1=变形法，2=无应力法)
             active_structures: Structure groups to activate (激活结构组):
                 [[group_name, age, install_method, weight_stage_id], ...]
                 age: concrete age in days at activation (激活时龄期，天)
@@ -2833,7 +2880,10 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
                 time: 0=at stage start(阶段开始) | 1=at stage end(阶段结束)
         """
         try:
-            kwargs: dict[str, Any] = {}
+            kwargs: dict[str, Any] = {
+                "index": index, "tendon_cancel_loss": tendon_cancel_loss,
+                "constraint_cancel_type": constraint_cancel_type,
+            }
             if active_structures:
                 kwargs["active_structures"] = [tuple(s) for s in active_structures]
             if active_boundaries:
@@ -2842,6 +2892,13 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
                 kwargs["active_loads"] = [tuple(l) for l in active_loads]
             if sub_steps is not None:
                 kwargs["sub_steps"] = sub_steps
+            for key, value in (("delete_structures", delete_structures),
+                               ("delete_boundaries", delete_boundaries),
+                               ("temp_loads", temp_loads)):
+                if value is not None:
+                    kwargs[key] = value
+            if delete_loads is not None:
+                kwargs["delete_loads"] = [tuple(row) for row in delete_loads]
             provider.add_construction_stage(name=name, duration=duration, **kwargs)
             return f"Successfully added construction stage '{name}' (成功添加施工阶段 '{name}')"
         except ToolError:
@@ -3031,7 +3088,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
             raise ToolError(f"Error validating model (模型验证失败): {e}") from e
 
     @mcp.tool()
-    def get_model_info() -> str:
+    def get_model_info() -> DataResult:
         """
         Read eight entity counts from the active bridge model (读取当前模型八类实体数量).
 
@@ -3050,7 +3107,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         try:
             summary = provider.get_model_summary()
             return (
-                f"📊 Bridge Model Summary (桥梁模型概要):\n"
+                data_result(provider, "get_model_info", summary, f"📊 Bridge Model Summary (桥梁模型概要):\n"
                 f"  Nodes (节点): {summary['node_count']}\n"
                 f"  Elements (单元): {summary['element_count']}\n"
                 f"  Materials (材料): {summary['material_count']}\n"
@@ -3058,7 +3115,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
                 f"  Construction Stages (施工阶段): {summary['stage_count']}\n"
                 f"  Load Cases (荷载工况): {summary['load_case_count']}\n"
                 f"  Structure Groups (结构组): {summary['structure_group_count']}\n"
-                f"  Boundary Groups (边界组): {summary['boundary_group_count']}"
+                f"  Boundary Groups (边界组): {summary['boundary_group_count']}", selectors={})
             )
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
@@ -3074,7 +3131,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
         limit: int = 100,
         offset: int = 0,
         case_name_mode: Literal["static", "full"] = "static",
-    ) -> str:
+    ) -> DataResult:
         """
         Read solved displacements, element forces/stresses or support reactions
         for one analysis stage and case (读取指定阶段工况的结构计算结果).
@@ -3150,7 +3207,7 @@ def register_modeling_tools(mcp: FastMCP, provider: BridgeProvider):
             else:
                 raise ToolInputError(f"Unknown result_type '{result_type}'. "
                     "Available: deformation, force, stress, reaction")
-            return f"{result_type} results:\n{_paginate(result, limit, offset)}"
+            return data_result(provider, "get_analysis_results", result, f"{result_type} results:\n{_paginate(result, limit, offset)}", selectors={"result_type": result_type, "ids": ids, "stage_id": stage_id, "case_name": kwargs.get("case_name", ""), "case_name_mode": case_name_mode}, limit=limit, offset=offset)
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
         except Exception as e:

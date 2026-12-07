@@ -51,8 +51,10 @@ TOOL_DOMAINS = (
         request.operation selects the matching fields. File paths are interpreted
         by the QiaoTong host, which may be a remote Windows machine, not by the
         MCP client's local filesystem. initialize_model requires confirm=true;
-        open can discard unsaved work and save can overwrite an existing file.
-        No automatic backup or rollback is provided. Save important work first
+        save can overwrite an existing file. QiaoTong 26.1.116.1015 also saves
+        the active project before opening a file, including its current path.
+        Reopening that path cannot revert edits. Keep a separate checkpoint and
+        working path. No automatic backup or rollback is provided. Save work first
         and verify the active model after opening or initializing. Returns a
         completion message, without model contents or analysis results.
         """,
@@ -216,7 +218,18 @@ TOOL_DOMAINS = (
         stage; update_construction_stage edits its activation/deactivation lists.
         delete_structures/delete_boundaries/delete_loads deactivate groups in that
         stage without deleting their definitions. remove_construction_stage removes
-        stages; merge_operation_stage builds the operation stage. set_self_weight_stage
+        stages subject to API self-weight/alert/combination dependency checks;
+        refusal leaves the model unchanged. merge_operation_stage and supplied
+        sub_steps require construction_stage_definition=1 and are unavailable
+        on the current restricted API. Full stage definitions can be read via
+        call_qtmodel_api using mdb.get_construction_stage_definition(stage_id=...).
+        Ordinary updates read the target first and reject existing sub_steps
+        (STAGE_SUBSTEPS_UPDATE_UNAVAILABLE) or unavailable readback
+        (STAGE_UPDATE_READBACK_UNAVAILABLE) before writing. The desktop API's
+        sub-step clearing defect remains unresolved. Legacy track-geometry combinations
+        (TrackGeometryLoadCombinations) are outside this acceptance scope.
+        Existing combination dependency checks still apply.
+        set_self_weight_stage
         assigns self-weight timing and configure_operation_stage selects case families.
         Use edit_loads for physical loads and view_model for stage display only.
 
@@ -291,6 +304,8 @@ TOOL_DOMAINS = (
         function/case operations define solver inputs. set_gravity writes the
         project gravity setting. These configuration operations do not solve:
         choose run_analysis explicitly after model, loads and stages are ready.
+        For recoverable long runs use start_analysis_job, then get_analysis_job;
+        list_analysis_jobs recovers locally saved handles after reconnecting.
         Use query_results for solved responses and manage_checks for concrete
         code verification, which is a separate computation.
 
@@ -309,6 +324,7 @@ TOOL_DOMAINS = (
         set_gravity add_nodal_mass add_load_to_mass add_spectrum_function
         add_spectrum_case add_time_history_function add_time_history_case
         update_bulking_setting configure_analysis run_analysis
+        start_analysis_job get_analysis_job list_analysis_jobs
         """,
     ),
     _domain(
@@ -433,7 +449,8 @@ TOOL_DOMAINS = (
           and a positive value selects one construction stage.
         - get_special_results: use kind plus mode for modal output, or the
           documented node/link/element selector for concurrent and special results.
-        - get_live_load_results: request one maximum or minimum envelope extreme;
+        - get_live_load_results: request one maximum or minimum envelope extreme
+          with a matching complete native result name, including its extreme suffix;
           get_tendon_loss_results reads losses for a named, activated stage tendon.
         - get_tendon_position_result/get_tendon_length_result: discretized tendon
           geometry; pre-solve availability depends on the bridge.
@@ -469,7 +486,8 @@ TOOL_DOMAINS = (
         - set_view_angle, set_render, display_ids, activate_structure and
           reset_display control camera, shading, labels and visible entities.
         - switch_display_stage selects a modeling stage by name;
-          change_construct_stage selects a results stage by integer index.
+          change_construct_stage selects the displayed stage by integer index
+          in preprocessing; it rejects solving and postprocessing.
         - save_model_screenshot captures the view; plot_analysis_result draws a
           selected solved component. Use query_results for numerical values.
         - set_unit changes display units; tool input units remain as documented.

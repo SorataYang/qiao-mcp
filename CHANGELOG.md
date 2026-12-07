@@ -7,6 +7,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
+### Added
+
+- Default to a compact discovery catalog with `search_operations`,
+  `get_operation_schema` and `execute_operation`; load full schemas on demand
+  while retaining 156 operations, domain entry points and direct legacy calls.
+- Add persistent analysis/check job handles, reconnectable polling and request-ID
+  deduplication. Reconcile job status with the desktop without replaying uncertain
+  writes or treating a restored handle as proof of a running worker.
+- Add a source-based MCPB bundle with a pinned Python version, isolated locked
+  installation checks and Windows/macOS/Linux CI verification jobs. Validate
+  release attachments against their versions, source bytes and hashes.
+
+### Fixed
+
+- Document native checking case labels such as `P1 (ST)` and distinguish
+  combination-definition kinds from checking load-table selectors; keep labels
+  and selectors unchanged rather than guessing conversions.
+- Clarify that checking reinforcement definitions are stored in the model while
+  queries and solves can reuse an older CSAN snapshot. Document construction-stage
+  prerequisites, partial setup failures and explicit regeneration without adding
+  destructive automatic case recreation.
+- Filter checking shear/torsion stirrup records by the requested element before
+  pagination, including when the desktop ignores its element selector. Reject
+  records whose identity cannot be verified instead of returning another element.
+- Guard vertical-prestress checking parameters with `check_model` rather than
+  `modify_model`, so dispatch no longer requires unlocking structural results
+  or permission to edit structural tendons.
+- Guard the gateway's `mdb.update_to_post` as a view operation, so result viewing
+  remains available when model editing is disabled. Keep `update_to_pre` under
+  the model-write guard and do not commit view switches.
+- Preserve nodes and associated data during element deletion and node coordinate
+  updates; forward explicit node-merge confirmation and preserve failure state.
+- Correct custom/tapered-section details, element beta-angle payloads, straight
+  tendon defaults and display reset behavior. Reject unavailable mass components
+  and modal data instead of discarding inputs or fabricating results.
+- Validate complete stage payloads and readback before replacement; refuse updates
+  that could clear existing sub-steps. Preserve the installed SDK's stage-deletion
+  capability guards, dependency errors and no-commit behavior on rejection.
+- Validate complete checking material/case, stirrup, section-reinforcement and
+  planned-lane definitions when the backend exposes the required contracts;
+  retain explicit rejection when the locked SDK lacks them.
+- Clarify result case/stage/extreme selectors, native units and concurrent-result
+  semantics, and expose native integer bounds in public schemas.
+- Reject moving-load result names whose native maximum/minimum/combined-envelope
+  suffix contradicts the requested extreme. The desktop otherwise selects by
+  name and silently ignores `envelop_type`; valid names remain unchanged.
+- Send international vehicle and live-load case definitions without the SDK-only
+  `version` field rejected by strict desktop DTOs. Both dedicated tools and the
+  API gateway retain native defaults, validation, model guards and single-commit
+  behavior; failed or uncertain writes are never replayed automatically.
+
+### Changed
+
+- Migrate from the bundled FastMCP in MCP SDK 1.29 to `MCPServer` in SDK 2.3.0,
+  with a `>=2.3.0,<2.4` dependency range. Forward the original request Context
+  through discovery, domain and legacy calls; use `CallToolResult` and the new
+  Python field names while retaining the existing wire schemas and typed errors.
+- Capture operation metadata through public registration instead of accessing
+  `_tool_manager`; set the handshake version through the server constructor.
+  Keep synchronous tools on the event loop to preserve the shared provider's
+  execution order, and retain the existing explicit analysis workers and job store.
+  SDK Discovery and Tasks extensions are not enabled by this migration.
+- Update the reproducible qtmodel lock from 2.9.3 to the published 2.9.8 package;
+  retain the existing dependency range and compatibility with reviewed older SDKs.
+- Clarify that `apply_prestress.force` is tension control stress in Pa and is
+  forwarded unchanged. Preserve backend-provided tendon strength, control stress
+  and per-tendon force fields without fabricating unit metadata or solved results.
+- Document and verify gateway support for source-build 2D tendon bottom-following
+  points and associated element IDs, plus the capability-gated concrete-check
+  report snapshot. Unsupported SDKs reject these requests without a write.
+
+### Upgrade notes and known limitations
+
+- Restart the MCP process and refresh the host's catalog after upgrading. Use
+  `QIAO_MCP_CATALOG_LAYOUT=domains` for 15 domain tools or `flat` for all 156
+  operation names when the client requires them in its discovery list.
+- Locked installs use qtmodel 2.9.8. qtmodel 2.9.5/2.9.6 also require
+  `construction_stage_definition=1` for stage deletion. qtmodel 2.9.7/2.9.8 restore
+  the independent deletion route; desktop dependency errors still stop the commit.
+- Source-build tendon/report extensions are not part of the published 2.9.8 lock.
+  Inspect actual installed signatures and desktop capabilities before using them;
+  a source build's version label alone does not establish feature availability.
+  The dedicated `create_tendon_2d` tool keeps its three-value point schema.
+- Published qtmodel 2.9.5 and 2.9.6 also lack complete global/construction/track
+  setting set/get pairs, concurrent reaction settings and section-reinforcement
+  snapshot readback. They still reject the native AASHTO terminal axle spacing
+  marker. qtmodel 2.9.7/2.9.8 add full global/construction settings, tracking fields
+  and the marker; snapshot/tracking requests still require matching desktop flags.
+- Complete track configuration and complete section-reinforcement replacement
+  remain unavailable on desktops without their declared contracts. Independent
+  reinforcement readback/removal flags do not enable full replacement. AASHTO
+  HS20 serialization checks do not establish native solver-export support.
+- These client and package checks do not establish engineering accuracy, resolve
+  existing desktop/kernel limitations or establish actual cross-platform CI success.
+
 ## [0.6.0] - 2026-10-15
 
 This release includes all changes since GitHub release 0.5.1. Local versions
@@ -39,7 +136,6 @@ See the [release and upgrade notes](https://github.com/SorataYang/qiao-mcp/relea
   Older SDK/desktop pairs retain the existing operation-state checks.
 
 ### Fixed
-
 - Resolve node IDs from actual readback without enlarging the merge radius or
   selecting old nodes when merging is disabled; use automatic section numbering.
 - Reject empty mutation selections, Boolean/fractional IDs and incomplete renumber
@@ -205,12 +301,12 @@ also remain unconfirmed upstream.
 
 ### Changed
 
-- Audited upstream `0687ffe`, including native factor/flange definitions,
+- Audited the upstream 2.9.2 source tree, including native factor/flange definitions,
   effective-width calculations, statistics, compound merges and the new
   concrete-check signature. Gateway tests cover real SDK transport, permissions,
   one-commit writes and explicit rejection on older clients. Model weight-query
   documentation now specifies fixed N instead of display units.
-- **Compatibility validation.** PyPI 2.9.2 and source `0687ffe` each pass the complete
+- **Compatibility validation.** PyPI 2.9.2 and the upstream 2.9.2 source each pass the complete
   offline suite. 2.6.4, 2.8.2 and 2.9.1 have no failures, with missing-feature
   skips recorded separately. The two existing 2.6.3 `get_load_group_names`
   contract failures remain visible.
@@ -221,8 +317,8 @@ also remain unconfirmed upstream.
   existing tool names and call signatures are retained.
 
 - **qtmodel 2.9 support.** The dependency range is now `qtmodel>=2.6.3,!=2.9.0,<2.10`
-  and the lock uses 2.9.2 (identical to upstream `8ae651e` apart from its unbumped
-  version label). Every direct mdb/odb/cdb call and model query was checked against
+  and the lock uses 2.9.2 (identical to an upstream source revision apart from its
+  unbumped version label). Every direct mdb/odb/cdb call and model query was checked against
   actual SDK signatures, including the newer source-only concrete-check changes.
   The offline suite passes on 2.6.4, 2.8.2, 2.9.1 and 2.9.2.
   A pre-existing 2.6.3 limitation remains:
@@ -389,16 +485,16 @@ also remain unconfirmed upstream.
 
 ### Changed
 
-- **Sync qtmodel source through `2316654` (2026-09-08), including the query
-  migration (`ac4dbad`, `bc1ee99`, `6821413`).** Model queries now prefer `mdb`, with capability-based fallback
+- **Sync qtmodel source through 2026-09-08, including the query migration,
+  typed model records and domain-module split.** Model queries now prefer `mdb`, with capability-based fallback
   to legacy `odb` builds. Existing-model section geometry maps to
   `mdb.get_model_section_shape`, not the local `get_section_shape` builder.
   Analysis results and visualization remain on `odb`. MDB `get_`, `query_` and
   `calc_` gateway calls require read permission and do not refresh the model;
   state-changing calls such as `calculate_section_property` retain the write guard.
 - **Keep the published qtmodel dependency and lock unchanged.** Upstream still
-  labels these commits 2.8.2. Source revision `2316654` restores the helper
-  deleted by `6821413`; offline compatibility checks now cover this latest
+  labels these commits 2.8.2. The 2026-09-08 source restores the helper
+  deleted by the module split; offline compatibility checks now cover this latest
   source and the PyPI 2.8.2 build. The published wheel does not yet include the
   new options or management APIs; support is detected by capability, not version.
 - **Dependency bound widened to `qtmodel>=2.6.3,<2.9`.** qtmodel 2.8.2 removed
@@ -408,8 +504,8 @@ also remain unconfirmed upstream.
   qtmodel 2.6/2.7; docs and the `check_qiaotong_connection` description say so.
 - **Compatibility table rewritten** to describe the pre- and post-2.8.2 matching
   rules, and to note that two builds of "2.8.2" exist: the PyPI wheel
-  (2026-08-20, built from upstream `340e94e`) lacks `get_model_state`, while the
-  upstream source at the same version (merged in `5f4f4eb`) has it. Qiao-MCP
+  (2026-08-20) lacks `get_model_state`, while the upstream source at the same
+  version has it. Qiao-MCP
   detects the capability, not the version.
 
 ### Fixed
@@ -549,7 +645,8 @@ also remain unconfirmed upstream.
 - Solve and query tools for structural analysis results
 - Generic API gateway for qtmodel methods not yet wrapped
 
-[Unreleased]: https://github.com/SorataYang/qiao-mcp/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/SorataYang/qiao-mcp/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/SorataYang/qiao-mcp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SorataYang/qiao-mcp/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/SorataYang/qiao-mcp/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SorataYang/qiao-mcp/compare/v0.3.3...v0.5.0

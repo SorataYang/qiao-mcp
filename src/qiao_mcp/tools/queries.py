@@ -16,12 +16,14 @@ All list outputs are paginated (limit/offset) to protect the LLM context window.
 import json
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from pydantic import StrictInt, TypeAdapter
 
 from qiao_mcp.providers import BridgeProvider
+from qiao_mcp.results import data_result
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
 from qiao_mcp.tools.schemas import (
+    DataResult,
     EntitySearch,
     FiveNumbers,
     ModelDataKind,
@@ -81,7 +83,7 @@ def _paginate(data: Any, limit: int, offset: int) -> str:
     return f"{header}\n{_fmt(window)}"
 
 
-def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
+def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
     """Register consolidated read-only query tools."""
 
     @mcp.tool()
@@ -124,7 +126,7 @@ def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         stage_id: int | None = None,
         limit: PageLimit = 100,
         offset: PageOffset = 0,
-    ) -> str:
+    ) -> DataResult:
         """
         Query model data by kind (按类型查询模型数据) — the single read tool for
         entities, loads, groups and stages. List results are paginated.
@@ -148,8 +150,12 @@ def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
                 "load_cases" (荷载工况名), "nodal_force_loads" (节点力),
                 "nodal_displacement_loads" (节点位移/沉降), "beam_element_loads" (梁单元荷载),
                 "plate_element_loads" (板单元荷载), "initial_tension_loads" (初拉力),
-                "cable_length_loads" (索长荷载), "pre_stress_loads" (预应力荷载),
-                "node_masses" (节点质量), "tendon_properties" (钢束特性),
+                "cable_length_loads" (索长荷载), "pre_stress_loads" (预应力荷载；
+                force/tension_stress 为张拉控制应力 Pa，tension_force 为单根钢束张拉力 N；
+                新字段仅在后端提供时返回，不据此推断已求解损失),
+                "node_masses" (节点质量；旧版 mass_info 为 [X质量, X惯量, Y惯量, Z惯量]，
+                不含 Y/Z 平动质量，不可当作完整六自由度质量或直接写回),
+                "tendon_properties" (钢束特性；后端可附 strength 及 strength_unit="Pa"),
                 "deviation_parameters" (制造偏差参数), "deviation_loads" (制造偏差荷载)
                 ── 施工阶段 Stages ──
                 "stages" (施工阶段名), "stage_elements" (阶段内单元, 需 stage_id),
@@ -269,7 +275,7 @@ def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
                     options.update(limit=limit, offset=offset)
                 data = provider.get_model_catalog_data(kind, **options)
                 if kind in _SERVER_PAGED_DETAILS:
-                    return f"{kind}:\n{_fmt(data)}"
+                    return data_result(provider, "get_model_data", data, f"{kind}:\n{_fmt(data)}", selectors={"kind": kind, "ids": ids, "name": name, "sec_id": sec_id, "position": position, "stage_id": stage_id}, limit=limit, offset=offset, backend_page=kind in _SERVER_PAGED_DETAILS)
             elif kind in _OVERVIEW_KINDS:
                 data = provider.get_model_overview(kind)
             else:
@@ -279,13 +285,13 @@ def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
             if data is None or data == [] or data == {}:
                 if kind in _OVERVIEW_KINDS:
                     return (
-                        f"No data for kind='{kind}' (无数据). These overview kinds need "
+                        data_result(provider, "get_model_data", data, f"No data for kind='{kind}' (无数据). These overview kinds need "
                         "qtmodel 2.8+ and a QiaoTong build that serves them; on older "
                         "versions fall back to nodes/elements/… kinds "
-                        "(概览接口需 qtmodel 2.8+ 与对应桥通版本，旧版本请改用具体实体类型)."
+                        "(概览接口需 qtmodel 2.8+ 与对应桥通版本，旧版本请改用具体实体类型).", selectors={"kind": kind, "ids": ids, "name": name, "sec_id": sec_id, "position": position, "stage_id": stage_id}, limit=limit, offset=offset, backend_page=kind in _SERVER_PAGED_DETAILS)
                     )
-                return f"No data for kind='{kind}' (无数据). Model may be empty or analysis not run."
-            return f"{kind}:\n{_paginate(data, limit, offset)}"
+                return data_result(provider, "get_model_data", data, f"No data for kind='{kind}' (无数据). Model may be empty or analysis not run.", selectors={"kind": kind, "ids": ids, "name": name, "sec_id": sec_id, "position": position, "stage_id": stage_id}, limit=limit, offset=offset, backend_page=kind in _SERVER_PAGED_DETAILS)
+            return data_result(provider, "get_model_data", data, f"{kind}:\n{_paginate(data, limit, offset)}", selectors={"kind": kind, "ids": ids, "name": name, "sec_id": sec_id, "position": position, "stage_id": stage_id}, limit=limit, offset=offset, backend_page=kind in _SERVER_PAGED_DETAILS)
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
         except Exception as e:
@@ -437,7 +443,7 @@ def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         increment_type: int = 1,
         limit: PageLimit = 100,
         offset: PageOffset = 0,
-    ) -> str:
+    ) -> DataResult:
         """
         Get special post-analysis results (专项分析结果查询) — beyond the basic
         deformation/force/stress/reaction of get_analysis_results.
@@ -448,25 +454,45 @@ def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
                 "period_vibration" (周期与振型汇总), "buckling_eigenvalue" (屈曲特征值),
                 "self_concurrent_reaction" (自并发反力, 需 node_id + case_name),
                 "all_concurrent_reaction" (全并发反力, 需 node_id + case_name),
-                "concurrent_force" (并发内力, 需 ids + case_name),
+                "concurrent_force" (单元自身并发内力, 需 ids + 完整 case_name;
+                each element uses its own controlling extreme, not a shared
+                loading position; all requested IDs require native results),
                 "elastic_link_force" (弹性连接内力, 需 ids),
                 "constraint_equation_force" (约束方程内力, 需 ids),
                 "cable_element_length" (索单元无应力长度, 需 ids)
             ids: Element/link IDs (单元/连接编号)
-            case_name: Load case name (荷载工况名)
-            node_id: Node ID for concurrent reactions (并发反力节点号)
+            case_name: Load case name (荷载工况名). Boundary forces accept full
+                result names such as ST:运营:边界; a name without its result prefix
+                must be unique. Preserve colons within the actual case name.
+            node_id: For self_concurrent_reaction, the queried support node.
+                For all_concurrent_reaction, the controlling support node;
+                returned rows retain each affected support node's own node_id
+                (完全并发请求指定控制节点，返回各支承节点的同时反力).
             mode: Mode number for modal results (振型阶数)
-            stage_id: Construction stage (施工阶段号, -1=运营)
+            stage_id: For boundary forces: positive=construction stage,
+                0=construction envelope, negative=operation (正数施工阶段，0包络，负数运营)
+                For cable_element_length: positive=construction stage; negative=
+                configured completed-bridge stage, which need not be the last.
+                Cable length has no envelope: stage_id=0 is rejected.
             result_kind: For elastic_link_force / constraint_equation_force:
                 construction-stage component 1=total, 2=prestress, 3=creep/shrinkage,
                 4=dead load; ignored by other kinds (施工阶段分量：合计/预应力/收缩徐变/恒载)
             envelop_type: For elastic_link_force / constraint_equation_force:
                 1=maximum, 2=minimum; ignored by other kinds
                 (连接/约束方程力的包络：1最大、2最小，其他种类不使用)
+                Boundary envelopes require result_kind=1 and increment_type=1.
+                Missing native components are unavailable, not zero-valued results.
+                All boundary-force selections must have native rows for every
+                requested ID; missing IDs reject the whole query in construction,
+                envelope and operation results. IDs are never silently dropped.
             increment_type: For elastic_link_force / constraint_equation_force /
                 cable_element_length: 1=total, 2=increment. Operation-stage cable
-                length returns only the completed-bridge value; other kinds ignore
-                this flag (1全量、2增量；运营阶段索长仅返回成桥值)
+                length requires 1 and returns the completed-bridge total; use a
+                positive stage_id for increments. A first-stage cable increment
+                equals its total; later native increments contain length changes
+                with zero geometry fields. Missing requested cable IDs are rejected,
+                never substituted or silently omitted. Other kinds ignore this flag
+                (1全量、2增量；运营索长只接受全量，不提供施工包络).
             limit: Max items per page (单页条数上限)
             offset: Pagination offset (翻页偏移)
         """
@@ -511,8 +537,8 @@ def register_query_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
                 raise ToolInputError(f"Unknown result kind '{kind}' (未知结果类型，请查阅工具说明)")
 
             if data is None or data == []:
-                return f"No results for kind='{kind}' (无结果). Has the analysis been run?"
-            return f"{kind}:\n{_paginate(data, limit, offset)}"
+                return data_result(provider, "get_special_results", data, f"No results for kind='{kind}' (无结果). Has the analysis been run?", selectors={"kind": kind, "ids": ids, "case_name": case_name, "node_id": node_id, "mode": mode, "stage_id": stage_id, "result_kind": result_kind, "envelop_type": envelop_type, "increment_type": increment_type}, limit=limit, offset=offset)
+            return data_result(provider, "get_special_results", data, f"{kind}:\n{_paginate(data, limit, offset)}", selectors={"kind": kind, "ids": ids, "case_name": case_name, "node_id": node_id, "mode": mode, "stage_id": stage_id, "result_kind": result_kind, "envelop_type": envelop_type, "increment_type": increment_type}, limit=limit, offset=offset)
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
         except Exception as e:

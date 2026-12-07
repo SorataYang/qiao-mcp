@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from pydantic import TypeAdapter
 
 from qiao_mcp.providers import BridgeProvider
@@ -11,7 +11,6 @@ from qiao_mcp.tools.international_schemas import (
     En1991FactoryRequest,
     InternationalCaseWrite,
     InternationalVehicleWrite,
-    ModelCommandResult,
     PlannedLaneWrite,
 )
 from qiao_mcp.tools.live_load_schemas import ModelDefinitionResult, ModelId, ModelRecordsResult
@@ -21,7 +20,7 @@ _VEHICLE_ADAPTER: TypeAdapter[InternationalVehicleWrite] = TypeAdapter(Internati
 _FACTORY_ADAPTER: TypeAdapter[En1991FactoryRequest] = TypeAdapter(En1991FactoryRequest)
 
 
-def register_international_load_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
+def register_international_load_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
     """Keep the catalog stable across SDK versions; probe capabilities on use."""
 
     @mcp.tool()
@@ -33,6 +32,8 @@ def register_international_load_tools(mcp: FastMCP, provider: BridgeProvider) ->
         use new-definition defaults, including on update; this is not a patch.
         Axles use [N, m] for AASHTO, [kN, m] for EN1991, and unscaled native BS export
         values (the SDK does not specify the BS axle-force unit). r is a percent.
+        AASHTO standard vehicles use native defaults for []; explicit axles replace
+        them. Only standard TDM/HS20 may retain the last axle's native -1 marker.
         Query results retain inactive native fields; select this standard's fields
         for this typed tool, or use the gateway for an unchanged full native snapshot.
         Commits once and reads the exact name back to return its actual ID.
@@ -50,24 +51,27 @@ def register_international_load_tools(mcp: FastMCP, provider: BridgeProvider) ->
 
     @mcp.tool()
     def get_international_live_load_data(
-        kind: Literal["vehicles", "cases"], name: QueryName | None = None,
+        kind: Literal["vehicles", "cases", "planned_lanes"], name: QueryName | None = None,
         index: ModelId | None = None, limit: PageLimit = 50, offset: PageOffset = 0,
     ) -> ModelRecordsResult:
-        """Read complete international vehicle/case definitions (回读国际活载定义).
+        """Read complete international vehicle/case and planned-lane definitions (回读活载定义).
 
         Native endpoints return the whole list; exact name/ID selection and
         pagination are local. All backend fields and stored units are preserved.
         Case results include only cases whose subcases all use international
-        vehicles. There is no planned-lane getter; inspect a model export/UI.
+        vehicles. Planned lanes use their own namespace and exact names; their
+        lengths remain in model units and they have no public numeric ID.
 
         Args:
-            kind: vehicles or cases; both return full native definitions.
+            kind: vehicles, cases or planned_lanes; return full native definitions.
             name: Optional exact name; name and index must both match if supplied.
             index: Optional positive ID obtained from a query, not a guessed sequence.
             limit: Maximum selected definitions in this page, 1..500.
             offset: Zero-based offset into the locally selected definitions.
         """
         try:
+            if kind == "planned_lanes" and index is not None:
+                raise ValueError("Planned lanes are selected by name, not index (优化车道须按名称查询)")
             records = provider.get_international_live_load_data(kind)
             data = [item for item in records if (name is None or item.get("name") == name)
                     and (index is None or item.get("index") == index)]
@@ -100,19 +104,19 @@ def register_international_load_tools(mcp: FastMCP, provider: BridgeProvider) ->
             raise ToolError(f"Error creating EN1991 vehicle (欧规车辆工厂失败): {exc}") from exc
 
     @mcp.tool()
-    def set_planned_lane(request: PlannedLaneWrite) -> ModelCommandResult:
+    def set_planned_lane(request: PlannedLaneWrite) -> ModelDefinitionResult:
         """Add or completely replace a planned lane (完整定义规划车道).
 
-        Requires the dedicated desktop routes. qtmodel 2.9.3 rejects their
-        historical add/update commands with API_NOT_OPEN before sending them.
+        Requires an SDK with get_planned_lane_lines and a desktop declaring
+        planned_lane_definition=1. Older desktops reject with API_NOT_OPEN.
 
         Uses the dedicated planned-lane endpoint, distinct from add_traffic_lane's
         optimize flag. Every physical field is explicit; lengths use model units.
         add can overwrite a same-named planned lane. update can rename while
         preserving references. QiaoTong validates the influence plane and tandem.
-        There is no independent planned-lane getter: after the single commit,
-        inspect a model export/UI. Deletion through the gateway must explicitly
-        pass lane_kind="planned" to remove_lane_line.
+        After a single commit, read back and verify every input field. A failed
+        readback must be inspected with get_international_live_load_data using
+        kind=planned_lanes; do not repeat a write whose commit already succeeded.
 
         Args:
             request: Complete add/update identity, influence plane, tandem, width,
@@ -120,9 +124,8 @@ def register_international_load_tools(mcp: FastMCP, provider: BridgeProvider) ->
         """
         try:
             spec = PlannedLaneWrite.model_validate(request)
-            provider.set_planned_lane(spec.action, spec.model_dump(mode="json", exclude={"action"}, exclude_none=True))
-            return ModelCommandResult(status="success", committed=True,
-                                      message="Planned lane committed; inspect the model export/UI for verification (规划车道已提交；请通过模型导出或界面核对)")
+            data = provider.set_planned_lane(spec.action, spec.model_dump(mode="json", exclude={"action"}, exclude_none=True))
+            return ModelDefinitionResult(status="success", committed=True, data=data)
         except Exception as exc:
             raise ToolError(f"Error defining planned lane (定义规划车道失败): {exc}") from exc
 

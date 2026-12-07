@@ -8,7 +8,7 @@ sections, boundaries, and structure groups.
 
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from pydantic import StrictBool
 
 from qiao_mcp.providers import BridgeProvider
@@ -16,7 +16,7 @@ from qiao_mcp.tools.envelope import ToolError, ToolInputError
 from qiao_mcp.tools.schemas import FiniteNumber, NonnegativeNumber, QueryId, SelectedIds
 
 
-def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
+def register_modification_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
     """Register all modify-type MCP tools."""
 
     # ── 1. General model operations ───────────────────────────────────
@@ -56,7 +56,15 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         """
         Save the active QiaoTong model to its native file (保存当前桥通模型).
 
-        Use before model changes or to create a checkpoint. For an image use
+        Use before model changes or to create a checkpoint. For a restorable
+        checkpoint, save to a checkpoint path and then save again to a different
+        working path before editing. QiaoTong 26.1.116.1015 saves the active
+        project before opening another file, including the same path; reopening
+        the active path therefore does not discard edits or restore a checkpoint.
+        (检查点与工作文件须使用不同路径；当前桥通打开文件前会保存活动工程，
+        重新打开当前路径不能撤销修改。)
+
+        For an image use
         save_model_screenshot; this saves the editable model. Requires an open model
         and a writable path on the machine running QiaoTong. Existing files may be
         overwritten; the wrapper creates no backup and returns no downloaded file.
@@ -88,6 +96,11 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
 
         Replaces the active model. Save unsaved work with save_model_file first.
         The path is read by QiaoTong on its host, not uploaded from the MCP machine.
+        QiaoTong 26.1.116.1015 saves the active project before opening, even when
+        opening its current path. This is not a revert operation: restore from a
+        separate checkpoint while the active project uses a different working path.
+        (当前桥通会先保存活动工程；从不同于活动工作文件的检查点恢复，不能靠重开
+        当前路径撤销修改。)
 
         Args:
             file_path: Native model path on the QiaoTong host (.bfmd in the qtmodel SDK;
@@ -142,19 +155,20 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         """
         Modify an existing node's coordinates and/or ID (修改节点坐标或编号).
 
-        Writes to the model and refreshes it. The underlying qtmodel API
-        overwrites all three coordinates, so when any of x/y/z is omitted this
-        tool reads the current position once and fills the omitted components.
-        That read fails if the node is missing. Supplying all three coordinates
-        skips the extra read; the bridge then validates the target node.
+        Reads the current position, translates the existing node to the requested
+        absolute coordinates, then optionally renumbers it and refreshes the model.
+        Omitted components keep their current values. Translation preserves node
+        references in connected elements; it requires the native translate_nodes
+        API. Missing nodes, invalid coordinates and an occupied new ID fail before
+        writing. If renumbering fails after translation, read back before retrying.
 
         When to use vs. siblings: coordinates (with or without a new ID) here;
         renumbering only → update_node_id (no read-back, cheaper); shifting
         nodes by a relative offset rather than to absolute coordinates →
         move_nodes; renumbering many nodes → renumber_nodes.
 
-        (写模型并刷新。底层每次整体覆盖三坐标，省略任一坐标时先回读补齐，节点不存在
-        时回读失败；三坐标齐全时不额外查询，由桥通校验目标。选型：改坐标（可同时改编号）用本工具；只改编号用
+        (先回读坐标，再用原生平移命令更新已有节点以保留关联单元引用，最后按需改号并刷新。
+        省略的坐标保持当前值；需要支持 translate_nodes 的 SDK 和桌面。选型：改坐标（可同时改编号）用本工具；只改编号用
         update_node_id（无需读回、更省）；按相对偏移平移用 move_nodes；批量改号用
         renumber_nodes。)
 
@@ -206,13 +220,13 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
 
         When to use vs. siblings: renumbering ONE node here; moving a node or
         changing coordinates and ID together → update_node (it reads current
-        coordinates only when some coordinate components are omitted);
+        coordinates to translate the existing node without breaking references);
         renumbering MANY nodes, or compacting all node numbers from 1 →
         renumber_nodes.
 
         (写模型并刷新。只改编号、不动坐标，是单一用途的窄工具。选型：改一个节点的编号
-        用本工具；要改坐标、或同时改坐标和编号用 update_node（省略部分坐标时多一次
-        模型查询补齐）；批量改号或把全部节点号从 1 起重排用 renumber_nodes。)
+        用本工具；要改坐标、或同时改坐标和编号用 update_node（先回读坐标再平移已有
+        节点）；批量改号或把全部节点号从 1 起重排用 renumber_nodes。)
 
         Returns a confirmation, not an updated node record. The bridge owns
         collision checks and reference updates; read nodes/elements back
@@ -280,6 +294,8 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         or renumber_nodes for numbering without moving geometry. Each call adds
         the offset again, so it is not idempotent. Returns a confirmation after
         refreshing the model; re-read affected geometry before a new analysis.
+        Uses the native translate_nodes compound command to preserve connected
+        elements without automatic splitting; both the SDK and desktop must support it.
         (本工具按相对位移移动，重复会再次累加；绝对坐标用 update_node，改号用改号工具。)
 
         Args:
@@ -768,6 +784,11 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         """
         Delete elements from the model (删除单元).
 
+        By default, precise object deletion preserves nodes and their attached
+        data. It requires delete_model_object support in qtmodel/QiaoTong.
+        A batch failure can leave partial deletions pending; inspect the model
+        before retrying (默认保留节点及关联数据；批量失败后检查模型，勿直接重试).
+
         Args:
             ids: Element ID(s) to delete. Supports int, list, or range string '1to10'.
                  Omit/use None plus confirm_delete_all=True to delete ALL elements;
@@ -801,7 +822,8 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
             raise ToolError(f"Error removing elements (删除单元失败): {e}") from e
 
     @mcp.tool()
-    def merge_nodes(ids: SelectedIds | None = None, tolerance: NonnegativeNumber = 1e-4) -> str:
+    def merge_nodes(ids: SelectedIds | None = None, tolerance: NonnegativeNumber = 1e-4,
+                    accept_warnings: StrictBool = False) -> str:
         """
         Merge nodes that are at (nearly) the same coordinates (合并重合节点).
 
@@ -830,15 +852,20 @@ def register_modification_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
                  (省略或 None 检查全部节点；空串/空表无效)
             tolerance: Merge distance tolerance in model length units, default 0.0001
                        (合并容许误差，按模型长度单位，默认 0.0001)
+            accept_warnings: Explicitly allow overlapping nodal loads/supports after
+                reviewing their combined effect; default False rejects before mutation.
+                Requires an SDK and desktop with node_merge_confirmation support.
+                (核对荷载及支承叠加影响后才设 True；不放宽几何或坐标系检查。)
 
         Example:
             merge_nodes()  # Merge all overlapping nodes in the model
         """
         try:
+            options = {"accept_warnings": True} if accept_warnings else {}
             if ids is not None:
-                provider.merge_nodes(ids=ids, tolerance=tolerance)
+                provider.merge_nodes(ids=ids, tolerance=tolerance, **options)
             else:
-                provider.merge_nodes(tolerance=tolerance)
+                provider.merge_nodes(tolerance=tolerance, **options)
             provider.update_model()
             return f"Merge nodes completed (tolerance={tolerance}) (节点合并完成)"
         except ToolError:

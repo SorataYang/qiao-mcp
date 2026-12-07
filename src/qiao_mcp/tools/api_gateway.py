@@ -10,7 +10,7 @@ single discover-then-call surface instead of one wrapper tool per method.
 import json
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.tools.envelope import ToolError
@@ -22,7 +22,7 @@ from qiao_mcp.tools.schemas import (
 )
 
 
-def register_api_gateway_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
+def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
     """Register the qtmodel API discovery + call gateway."""
 
     @mcp.tool()
@@ -179,6 +179,10 @@ def register_api_gateway_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         flange definitions/effective-width calculation ("flange", "effective_width"),
         model statistics ("statistics", "weight_table"), merge_node_groups,
         merge_frame_elements, merge_plate_elements and move_nodes_by_offsets.
+        Supporting source builds extend mdb.add_tendon_2d/update_tendon with
+        relevant_elements and expose cdb.get_report_concrete_check_snapshot.
+        Discover these signatures in the installed build; source-build features
+        cannot be inferred from the version number alone.
         These long-tail methods remain available here; common transversal,
         international and model-check snapshots also have dedicated tools.
 
@@ -221,6 +225,15 @@ def register_api_gateway_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         A listed SDK method does not prove the desktop route is available.
         qtmodel 2.9.3 rejects several historical routes, including model-check
         snapshots, with API_NOT_OPEN; that error is preserved without a commit.
+        Stage removal delegates self-weight/alert/final-stage combination checks
+        to the desktop; dependency rejection leaves the model unchanged. Supplied
+        sub_steps and merge_all_stages require construction_stage_definition=1
+        here too. get_construction_stage_definition is a separate read-only route
+        and does not require that complete-write capability.
+        Ordinary stage updates read the target definition first. Existing
+        sub_steps are rejected with STAGE_SUBSTEPS_UPDATE_UNAVAILABLE because
+        the current API would clear them. Missing or invalid readback is rejected
+        with STAGE_UPDATE_READBACK_UNAVAILABLE; neither rejection writes or commits.
 
         With supporting SDK/desktop protocols, writes and commits are bound to
         the model instance checked at entry. undo_model additionally binds the
@@ -241,9 +254,12 @@ def register_api_gateway_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
 
         MDB get_/query_/calc_ methods are read-only model operations, as are the
         local helpers list_parameter_section_types, build_parameter_section_*_spec
-        and generate_curve_node_data, and resolve_node_selection. Other MDB methods,
-        including calculate_section_property and calculate_effective_width,
-        require model-write permission.
+        and generate_curve_node_data, and resolve_node_selection. update_to_post
+        requires view_model permission and does not commit model edits; entering
+        postprocessing does not guarantee available results. update_to_pre still
+        requires modify_model permission and cannot bypass result protection.
+        Other MDB methods, including calculate_section_property and
+        calculate_effective_width, require model-write permission.
         Every MDB write is committed with update_model afterwards, as QiaoTong
         requires; project/file/view management calls (save_file, close_project,
         undo_model, update_to_pre, …) are not.
@@ -263,6 +279,59 @@ def register_api_gateway_tools(mcp: FastMCP, provider: BridgeProvider) -> None:
         delete settings, and arrange_thickness_ids renumbers thickness references;
         only call them when that change is intended.
         （板厚批量操作不接受区间字符串；重置会删除分析设置，整理板厚会更改编号。）
+
+        Supporting source builds accept two-dimensional vertical tendon points
+        [x, z, r, follow_bottom] in mdb.add_tendon_2d/update_tendon, with the fourth
+        value 0 or 1 (1 follows the bottom slab), plus relevant_elements as a list
+        of positive element IDs. Three-value points remain valid. Lateral points
+        still have three values; 3D points retain [x, y, z, r]. Omitting
+        relevant_elements leaves association to QiaoTong. Discover the signature
+        first; locked qtmodel 2.9.8 rejects these extensions without a write.
+        update_tendon replaces the full definition, so read the existing tendon
+        and preserve all desired fields. These geometry calls do not solve.
+
+        cdb.get_report_concrete_check_snapshot(case_name="") requires a supporting
+        SDK and desktop report_concrete_check_snapshot=1. It reads registered
+        definitions and the current project's bound CSAN summaries, without an
+        UPDATE or a solve, and retains check_model permission checks. Missing
+        methods or capabilities fail explicitly. Returned summaries do not prove
+        current results or engineering correctness; this is not a report generator.
+
+        update_live_load_setting replaces the complete live-load calculation
+        settings. With live_load_tracking_settings=1, reaction_concurrent and
+        *_track_groups/reaction_concurrent_groups preserve native selections.
+        Full concurrent reactions require reaction calculation and tracking;
+        None/[] selects no tracking objects. Read back the analysis context and
+        explicitly solve before querying concurrent results. Older desktops
+        are rejected by the SDK when these extended selections are requested.
+
+        set_track_geometry_setting replaces a complete native configuration
+        dictionary and commits once; get_track_geometry_setting reads it without
+        a commit. Both require track_geometry_setting=1. Preserve inactive fields
+        and legacy zero values exactly; a successful configuration write is not
+        a solve or validation of track-geometry engineering results.
+        Legacy track-geometry combinations (TrackGeometryLoadCombinations) are
+        outside the construction-stage acceptance scope. Their persistence
+        defect does not establish a defect in these separate analysis settings.
+        Existing stage-deletion dependency checks must still be respected.
+
+        set_global_setting writes the complete persisted four-field dictionary:
+        node_number_optimization, solver_type, calculation_type and thread_count.
+        It requires global_setting_snapshot=1 and preserves automatic-mode counts
+        and inactive values without recalculation or clamping to this computer.
+        get_global_setting reads the explicit dictionary or None for an unset
+        configuration without committing. Use reset_global_setting to clear it.
+        The legacy update_global_setting keeps its CPU-dependent update semantics.
+
+        set_construction_stage_setting/get_construction_stage_setting require
+        construction_stage_setting_snapshot=1. The complete definition preserves
+        cable stiffness ratio, master/slave analysis type and the construction
+        setting's own nonlinear parameters separately from the global setting.
+        Stage names match exactly, including numeric names; final-stage mode must
+        name the current last stage. An unset setting reads as None. SET retains
+        desktop operational/buckling coupling and resume invalidation, with one
+        guarded commit; GET is read-only. Reserved installation methods are not
+        supported, and configuration persistence is not solver validation.
 
         On supporting source builds, get_mass_factor/get_stiffness_factor use
         None for all definitions and [] for none. Their update methods preserve

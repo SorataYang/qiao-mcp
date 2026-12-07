@@ -1,4 +1,4 @@
-name: Publish to PyPI
+name: Publish distributions
 
 on:
   push:
@@ -79,3 +79,30 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+
+  publish-mcpb:
+    needs: [build, publish-pypi]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mcpb-*
+          path: verified-mcpb
+      - uses: astral-sh/setup-uv@v4
+        with:
+          version: "0.12.5"
+      - name: Recheck all platform artifacts against the release tag
+        run: >-
+          uv run --locked python scripts/check_mcpb_release.py verified-mcpb
+          --tag "$GITHUB_REF_NAME" --output-dir release-mcpb
+      - name: Attach verified MCPB to a new GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Require an existing tag; never overwrite assets on a prior release.
+        run: >-
+          gh release create "$GITHUB_REF_NAME" release-mcpb/*
+          --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

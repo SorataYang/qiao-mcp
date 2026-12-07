@@ -5,10 +5,10 @@ MCP Prompts for bridge design workflows.
 Provides guided workflow templates for common bridge design scenarios.
 """
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 
-def register_prompts(mcp: FastMCP):
+def register_prompts(mcp: MCPServer):
     """Register all MCP prompts."""
 
     @mcp.prompt()
@@ -85,7 +85,7 @@ with the following parameters:
 5. **Set Supports (设置支承)**: Use `set_support` tool to add boundary conditions
    - Left support: pin (铰接) - fix DX, DY, DZ
    - Right support: roller (滑动) - fix DY, DZ
-6. **Apply Loads (施加荷载)**: Create the load group/case, then use `apply_nodal_force` for node point loads or `apply_beam_distributed_load` for beam line loads. Verify native units. Automatic self-weight uses `merge_operation_stage`; configure staged self-weight with `set_self_weight_stage`.
+6. **Apply Loads (施加荷载)**: Create the load group/case, then use `apply_nodal_force` for node point loads or `apply_beam_distributed_load` for beam line loads. Verify native units. Activate structure groups with `add_construction_stage` and configure self-weight with `set_self_weight_stage`. Stage merging requires `construction_stage_definition=1` and is unavailable on the current restricted API.
 7. **Validate Model (验证模型)**: Use `validate_model` to check for issues
 8. **Configure Analysis (配置分析)**: Use `configure_analysis` to set up the analysis
 9. **Solve and Review (求解及查看结果)**: Call `run_analysis`; only after success use `get_analysis_results` to check deformation and forces.
@@ -121,7 +121,7 @@ Please proceed step by step, explaining each action and its engineering rational
 5. **Create Elements**: Connect with beam elements, assign tapered sections
 6. **Set Supports**: Apply appropriate boundary conditions at each pier/abutment
 7. **Define Construction Stages**: Set up cantilever construction stages if applicable
-8. **Apply Dead/Live Loads**: Configure automatic self-weight with `set_self_weight_stage` and `merge_operation_stage`; create cases for secondary dead load and other loads.
+8. **Apply Dead/Live Loads**: Activate structure groups with `add_construction_stage` and configure automatic self-weight with `set_self_weight_stage`; create cases for secondary dead load and other loads. Stage merging requires `construction_stage_definition=1` and is unavailable on the current restricted API.
 9. **Add Prestressing**: Define tendon profiles and use `apply_prestress`; cable axial-force and unstressed-length inputs use `add_initial_tension_load` and `add_cable_length_load`. Read tendon definitions with `get_tendon_info`; computed losses require `get_tendon_loss_results` after a successful solve.
 10. **Validate & Analyze**: Use `validate_model`, `configure_analysis` and then `run_analysis`; settings alone do not run a solve.
 11. **Review Results**: Check stresses, deformations at critical sections
@@ -184,7 +184,8 @@ Please proceed step by step, explaining each action and its engineering rational
 9. **Analyze**: Call `run_analysis` explicitly and check successful completion.
 10. **Review Stage Results**: Use `get_analysis_results` with the required stage.
     `switch_display_stage` selects the modeling view by name;
-    `change_construct_stage` selects the results view by index. Neither computes results.
+    `change_construct_stage` selects the display by index in preprocessing and
+    rejects solving/postprocessing. Neither computes results or selects a result query.
 
 For temperature loads select uniform element temperature (`add_system_temperature`),
 linear gradient (`add_gradient_temperature`), code-based section parameters

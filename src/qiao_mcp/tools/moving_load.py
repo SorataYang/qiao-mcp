@@ -9,18 +9,19 @@ node tandems (节点纵列) → influence planes (影响面) → lane lines (车
 
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from pydantic import StrictBool, TypeAdapter
 
 from qiao_mcp.providers import BridgeProvider
+from qiao_mcp.results import data_result
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
 from qiao_mcp.tools.live_load_schemas import LiveLoadCaseNames, LiveLoadSubCases, LiveLoadSystem
-from qiao_mcp.tools.schemas import MessageResult
+from qiao_mcp.tools.schemas import DataResult, MessageResult
 
 _SUB_CASE_ADAPTER = TypeAdapter(LiveLoadSubCases)
 
 
-def register_moving_load_tools(mcp: FastMCP, provider: BridgeProvider):
+def register_moving_load_tools(mcp: MCPServer, provider: BridgeProvider):
     """Register moving load MCP tools."""
 
     @mcp.tool()
@@ -63,8 +64,10 @@ def register_moving_load_tools(mcp: FastMCP, provider: BridgeProvider):
         use run_analysis separately to solve. It does not switch the displayed stage.
 
         Args:
-            final_stage: Exact final construction-stage name to inherit; an empty
-                string delegates stage selection to QiaoTong (最终施工阶段名).
+            final_stage: Exact existing construction-stage name to inherit (成桥阶段名).
+                Required when construction stages exist and do_analysis is true.
+                Empty is allowed only without construction stages or when analysis
+                is disabled; it does not select a stage automatically.
             static_load_cases: Complete ordinary static case names; [] disables (静力工况).
             sink_load_cases: Complete settlement case names; [] disables (沉降工况).
             live_load_cases: Complete longitudinal/influence-plane live-load case
@@ -141,6 +144,9 @@ def register_moving_load_tools(mcp: FastMCP, provider: BridgeProvider):
         It does not calculate influence ordinates or create vehicles.
 
         tandem_names contains existing tandem names in the intended plane order.
+        A defined plane does not prove a usable loading surface. Check its
+        geometry and lane placement; a single collinear tandem produced zero
+        live-load results on the audited desktop even with nonzero vehicles.
         The optional beam-shape division setting is omitted when None; explicitly
         setting it requires SDK support. Writes and refreshes the model and
         returns the requested plane name. Reference validation and repeated-name
@@ -367,7 +373,7 @@ def register_moving_load_tools(mcp: FastMCP, provider: BridgeProvider):
         result_type: Literal["force", "stress", "deformation"] = "force",
         element_ids: list[int] | str = "",
         envelope_type: Literal[1, 2] = 1,
-    ) -> str:
+    ) -> DataResult:
         """
         Get moving load analysis results (获取移动荷载分析结果).
 
@@ -376,6 +382,11 @@ def register_moving_load_tools(mcp: FastMCP, provider: BridgeProvider):
         is passed verbatim: obtain its complete result name from verified model
         data. This tool neither prefixes a case name nor runs analysis.
         查询运营阶段已求解结果；默认最大值，最小值须单独指定2；工况全名原样传入。
+
+        The desktop can encode the result family and extreme in that name,
+        e.g. MV:<case>_合计_最大. Its name takes precedence over envelop_type.
+        Known maximum/minimum suffixes must agree with envelope_type; a combined
+        _包络 name cannot select one side. Conflicts are rejected, never renamed.
 
         Use after a moving-load case has been included in operating-stage
         configuration and successfully solved. get_analysis_results serves the
@@ -394,7 +405,9 @@ def register_moving_load_tools(mcp: FastMCP, provider: BridgeProvider):
         (变形查询使用节点号；单次只有一侧极值，空选择查全部，返回原生数据且不补造缺失值。)
 
         Args:
-            case_name: Complete live-load result case name (活载结果工况全名)
+            case_name: Verified complete live-load result name, including the
+                family/extreme suffix used by the desktop; not just the model
+                case name or MV: prefix (含结果类别及极值后缀的原生完整名称)
             result_type: Result type (结果类型): 'force'(内力), 'stress'(应力), 'deformation'(变形)
             element_ids: Element IDs for force/stress, node IDs for deformation;
                 empty string queries all IDs (内力/应力用单元号，变形用节点号；空串查询全部)
@@ -402,13 +415,25 @@ def register_moving_load_tools(mcp: FastMCP, provider: BridgeProvider):
                 (单次查询的极值：1最大、2最小)
         """
         try:
+            expected_suffix = {1: "_最大", 2: "_最小"}[envelope_type]
+            if (
+                case_name.startswith("MV:")
+                and case_name.endswith(("_最大", "_最小", "_包络"))
+                and not case_name.endswith(expected_suffix)
+            ):
+                raise ToolInputError(
+                    "The native case name conflicts with the requested extreme. "
+                    f"Choose the verified {expected_suffix} result name for envelope_type={envelope_type}; "
+                    "the desktop selects by name and may ignore envelop_type "
+                    "(原生结果名称与极值选择冲突；请核对完整名称，不会自动改名)."
+                )
             result = provider.get_live_load_results(
                 case_name=case_name,
                 result_type=result_type,
                 ids=element_ids,
                 envelope_type=envelope_type,
             )
-            return str(result)
+            return data_result(provider, "get_live_load_results", result, str(result), selectors={"case_name": case_name, "result_type": result_type, "ids": element_ids, "envelope_type": envelope_type})
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
         except Exception as e:

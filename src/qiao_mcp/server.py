@@ -19,7 +19,7 @@ if sys.platform == "win32":
         sys.stderr.reconfigure(encoding="utf-8")
 
 from qiao_mcp import __version__
-from qiao_mcp.domain_server import CATALOG_LAYOUT_ENV, DEFAULT_CATALOG_LAYOUT, DomainFastMCP
+from qiao_mcp.domain_server import CATALOG_LAYOUT_ENV, DEFAULT_CATALOG_LAYOUT, DomainMCPServer
 from qiao_mcp.prompts import register_prompts
 from qiao_mcp.providers import PROVIDER_ENV, create_provider
 from qiao_mcp.resources import register_resources
@@ -48,7 +48,7 @@ if reason := provider.unavailable_reason():
 
 _CATALOG_LAYOUT = os.environ.get(CATALOG_LAYOUT_ENV, DEFAULT_CATALOG_LAYOUT)
 _CATALOG_GUIDE = (
-    "The catalog exposes 15 domain tools covering all 153 operations. Select the "
+    "The catalog exposes 15 domain tools covering all 156 operations. Select the "
     "domain and pass request={operation: <operation name>, ...operation fields}. "
     "The operation names below are shorthand for these request branches. Each "
     "branch contains the complete original parameter schema and description.\n"
@@ -67,15 +67,30 @@ _CATALOG_GUIDE = (
     "Legacy operation names remain callable directly with their original arguments "
     "for existing clients. New calls should use the listed domain tools.\n\n"
 ) if _CATALOG_LAYOUT == "domains" else (
-    "The flat catalog lists all 153 original operation names. Call them directly "
+    "The flat catalog lists all 156 operation names. Call them directly "
     "with their original arguments; domain requests are also accepted.\n\n"
 )
+
+if _CATALOG_LAYOUT == "discovery":
+    _CATALOG_GUIDE = (
+        "The compact catalog loads operation schemas on demand. Use search_operations "
+        "with English/Chinese keywords, then get_operation_schema(operation=...) to read "
+        "the complete parameters and side effects. Call execute_operation(operation=..., "
+        "arguments={...}) with those original fields; preserve nested request fields. "
+        "Begin by describing and executing check_qiaotong_connection and get_model_status. "
+        "All original operations and domain calls remain callable for compatibility.\n\n"
+    )
 
 _SERVER_INSTRUCTIONS = (
     f"You are an AI assistant for bridge structural design "
     f"using {provider.get_software_name()} via Qiao-MCP.\n"
     "Start with check_qiaotong_connection; use get_model_status to confirm the "
     "model and allowed operations before making changes.\n\n"
+    "For long analysis/check runs on an instance-guard-capable desktop, prefer "
+    "start_analysis_job with a unique request_id, then poll get_analysis_job. "
+    "Reuse that request_id after a lost reply; do not submit a new run. Saved job "
+    "handles survive MCP reconnects. Legacy run_analysis/run_concrete_check remain "
+    "available when durable-job requirements are not supported.\n\n"
     "With qtmodel 2.9.3 and a desktop advertising model_instance_guard=1, model writes "
     "and their commits carry the instance checked at tool entry, including background solves. "
     "Gateway undo_model also checks model/history revisions when model_revision_schema=1; "
@@ -91,7 +106,8 @@ _SERVER_INSTRUCTIONS = (
     "Loads:    create_load_group, create_load_case, set_self_weight_stage, set_gravity, apply_nodal_force, apply_beam_distributed_load, add_system_temperature, add_gradient_temperature, add_support_settlement\n"
     "Boundary: set_support, add_elastic_link, add_master_slave_link, add_elastic_support\n"
     "Groups:   create_structure_group, update_structure_group_name, remove_structure_group, create_boundary_group, add_to_structure_group, remove_from_structure_group, list_group_members\n"
-    "Stages:   add_construction_stage, merge_operation_stage, configure_analysis, run_analysis, get_analysis_results, plot_analysis_result\n"
+    "Stages:   add_construction_stage, update_construction_stage, remove_construction_stage. Deletion is subject to the installed SDK's capability guards and the desktop's self-weight, alert and final-stage combination dependency checks; qtmodel 2.9.5/2.9.6 requires construction_stage_definition=1 for deletion. qtmodel 2.9.7/2.9.8 uses the independent deletion route. A rejection must be reported without bypassing guards or automatic reference cleanup. Supplied sub_steps and merge_operation_stage require construction_stage_definition=1 and are unavailable on the current restricted API. Use the gateway mdb.get_construction_stage_definition(stage_id=...) for full input readback.\n"
+    "Stage scope: Legacy track-geometry combinations (TrackGeometryLoadCombinations) are excluded from this acceptance scope; their known persistence defect is deferred. Existing combination dependency checks still apply. Ordinary updates require target definition readback and reject existing sub_steps (STAGE_SUBSTEPS_UPDATE_UNAVAILABLE) or unavailable readback (STAGE_UPDATE_READBACK_UNAVAILABLE) before writing. The API defect itself is not fixed.\n"
     "Workflow: create_simple_beam_bridge, create_continuous_beam_bridge\n"
     "Queries:  get_model_info, get_model_data(kind=nodes|elements|materials|sections|load_cases|stages|structure_groups|summary|analysis_context|project_metadata|check_context|structure_group_summaries|...), find_entities, calc_section_property, get_special_results\n"
     "Tendons:  create_tendon_property, create_tendon_2d, apply_prestress, get_tendon_info\n"
@@ -103,8 +119,8 @@ _SERVER_INSTRUCTIONS = (
     "Model stirrups: set_check_stirrup_snapshot (original_id required to renumber), set_element_stirrups (None preserves a family, [] clears it; shear rows have 5 entries, torsion rows 3); legacy CSAN tools remain separate\n"
     "Model checking definitions: manage_check_material(set/reset), manage_check_case_definition(set/remove) for concrete/seismic/strengthening; full exported snapshots use native enums/units, run_concrete_check only imports and solves concrete cases\n"
     "SDK availability: listed methods still require desktop routes. qtmodel 2.9.3 rejects historical model-check snapshot and planned-lane add/update routes with API_NOT_OPEN; Qiao-MCP preserves that error without committing.\n"
-    "International vehicles: set_international_vehicle(request discriminated by AASHTO/BS/EN1991), get_international_live_load_data(vehicles/cases). Select the matching system explicitly. Full replacements reset omitted scalars to new defaults; axle units are AASHTO N,m and EN1991 kN,m. BS axle units are unspecified by the SDK: preserve verified native exports without scaling. AASHTO r uses percent. Writes commit once and read back the exact name/actual ID.\n"
-    "International workflow: create_en1991_vehicle(source standard/user) requires an explicit name; standard factory omits ineffective compatibility options, user factory retains axle/HSLM controls. set_planned_lane is distinct from add_traffic_lane(optimize=True), with model-unit lengths and export/UI verification (no getter); gateway removal requires lane_kind=planned. set_international_live_load_case checks vehicle names/standards, EN1991 duplicate lanes, and full native factors; QiaoTong checks lane/plane references. Explicitly configure operating live_load_cases, then run_analysis and use verified full result identifiers.\n"
+    "International vehicles: set_international_vehicle(request discriminated by AASHTO/BS/EN1991), get_international_live_load_data(vehicles/cases/planned_lanes). Select the matching system explicitly. Full replacements reset omitted scalars to new defaults; axle units are AASHTO N,m and EN1991 kN,m. BS axle units are unspecified by the SDK: preserve verified native exports without scaling. AASHTO r uses percent. Writes commit once and read back the exact name/actual ID.\n"
+    "International workflow: create_en1991_vehicle(source standard/user) requires an explicit name; standard factory omits ineffective compatibility options, user factory retains axle/HSLM controls. set_planned_lane is distinct from add_traffic_lane(optimize=True), with model-unit lengths and full readback verification after one commit; requires planned_lane_definition=1. set_international_live_load_case checks vehicle names/standards, EN1991 duplicate lanes, and full native factors; QiaoTong checks lane/plane references. Explicitly configure operating live_load_cases, then run_analysis and use verified full result identifiers.\n"
     "Checking: setup_concrete_check, add_check_load_combination, add_parametric_reinforcement, run_concrete_check, get_check_data(kind=stress|materials|stirrups|reinforcement|*_setting|...), configure_check_analysis(kind=crack_width|limit_state|normal_stress|...), add_check_stirrup, manage_check_stirrup, assign_element_stirrup, update_vertical_steel_tendon, manage_check_case_file\n"
     "Modify:   update_node, update_node_id, renumber_nodes, move_nodes, merge_nodes, remove_nodes, update_element, update_element_id, renumber_elements, revert_local_orientation, remove_elements\n"
     "B1 queries: query_model_data(request={kind: nodes|elements|boundaries|loads|node_local_axes|section_summaries, ...}) — typed server-side filters/pages; get_model_data adds *_summaries, material_detail, load_case_detail, load_combination_detail, element_section and spans\n"
@@ -115,21 +131,18 @@ _SERVER_INSTRUCTIONS = (
     "\n## Choosing Similar Tools\n"
     "Section properties: calc_section_property evaluates supplied geometry; get_model_data(kind=section_property, sec_id=...) reads a stored section; calculate_section_property rewrites properties for all existing sections.\n"
     "Group members: prefer add_to_structure_group for nodes/elements; add_elements_to_group is its element-only convenience tool. remove_from_structure_group removes memberships; remove_structure_group removes the group.\n"
-    "Node edits: update_node sets absolute values and reads current coordinates when any component is omitted; update_node_id changes only one ID without that read; move_nodes adds relative offsets on each call. Renumbering requires both equal-length, unique ID lists for a local mapping; only omitting BOTH lists renumbers the entire model. A single omitted list or a blank selection is rejected.\n"
-    "Stage views: switch_display_stage selects the modeling view by stage name; change_construct_stage selects the results view by integer stage index. Neither starts analysis.\n"
+    "Node edits: update_node reads the current position and translates the existing node to absolute coordinates, then optionally renumbers it; update_node_id changes only one ID without that read. move_nodes adds relative offsets on each call. Coordinate edits require native translate_nodes support to preserve connected elements. Renumbering requires both equal-length, unique ID lists for a local mapping; only omitting BOTH lists renumbers the entire model. A single omitted list or a blank selection is rejected.\n"
+    "Stage views: switch_display_stage selects the modeling view by stage name; change_construct_stage selects the displayed stage by integer index in preprocessing and rejects solving/postprocessing. Neither starts analysis.\n"
     "Element edits: update_element reads the unique target to fill omitted properties; missing applicable fields prevent writing. SDK query objects may themselves fill absent backend fields with defaults, so use targeted updates if the original record cannot be verified. Its node_i/node_j must be supplied together. update_element_id/material/section/beta/nodes target one property without rebuilding the record; material/section/beta accept batches. Reconnect plates through mdb.update_element_node with the complete node list.\n"
     "Tendons: get_tendon_info reads saved definitions; get_tendon_loss_results requires solved, activated construction-stage data; get_tendon_position_result reads discretized global coordinates with bridge-dependent pre-solve availability.\n"
     "Temperature: add_system_temperature calls the selected-element temperature API (SDK says final temperature, no automatic ΔT conversion); add_gradient_temperature uses a linear difference; add_beam_section_temperature uses code parameters; add_custom_temperature uses [top/bottom reference, height, temperature] rows with orientation 1=local Z and 2=local Y.\n"
-    "Cable and tendon loads: add_initial_tension_load controls axial-force input; add_cable_length_load controls unstressed-length input; apply_prestress targets named tendons. These calls use native values; verify units in the relevant bridge definition, without inferring them from similarly named APIs.\n"
+    "Cable and tendon loads: add_initial_tension_load controls axial-force input; add_cable_length_load controls unstressed-length input; apply_prestress.force is tendon tension control stress in Pa, forwarded unchanged. Its historical name does not mean axial force in N. Verify the separate cable-load units in their bridge definitions.\n"
     "Plate loads: add_plate_element_load acts directly on selected plates; add_distribute_plane_load places a previously defined plane-load pattern. Omitting plate_ids from the latter uses all plates; it does not create the pattern.\n"
 )
 
 # ── Initialize MCP Server ─────────────────────────────────────────────
 
-mcp = DomainFastMCP("qiao-mcp", catalog_layout=_CATALOG_LAYOUT, instructions=_SERVER_INSTRUCTIONS)
-# FastMCP 1.x otherwise reports the MCP SDK version in initialize.serverInfo.
-# Catalogs need the installed server version to identify a fresh inspection.
-mcp._mcp_server.version = __version__
+mcp = DomainMCPServer("qiao-mcp", catalog_layout=_CATALOG_LAYOUT, instructions=_SERVER_INSTRUCTIONS, version=__version__)
 
 # ── Register Tools (wrapped with the structured-return envelope) ──────
 # 所有工具注册统一经 envelope 包装：成功返回结构化 dict，失败抛 ToolError。

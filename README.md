@@ -9,11 +9,19 @@
 
 Qiao-MCP is a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that enables AI assistants to interact with bridge structural analysis software. It provides tools for creating bridge models, applying loads, running structural analysis, and reviewing results.
 
+Durable analysis/check jobs support reconnectable polling and request-ID deduplication;
+see [analysis jobs](docs/analysis-jobs.md). The 0.7.0 catalog has
+156 operations: the original 153 plus three job controls.
+
 ## Features
 
-### 🔧 Tools (15 domain entry points, 153 operations)
+### 🔧 Tools (on-demand discovery, all engineering operations retained)
 
-Version 0.6.0 exposes 15 domain tools. Each takes a `request`
+Version 0.7.0 defaults to `discovery`: `search_operations`,
+`get_operation_schema`, and `execute_operation`. Full schemas are loaded only
+for selected operations. Restart the server and refresh the client catalog after upgrading.
+
+Set `QIAO_MCP_CATALOG_LAYOUT=domains` for the 15 domain tools. Each takes a `request`
 with an `operation` selector and the matching fields; its schema includes every
 operation's full parameter descriptions, defaults and constraints. All 153 legacy
 names remain directly callable with their original arguments.
@@ -38,10 +46,10 @@ names remain directly callable with their original arguments.
 
 For example, send `{"request":{"operation":"get_model_status"}}` to
 `inspect_bridge`. See [request examples and compatibility](docs/tool-catalog.md).
-Set `QIAO_MCP_CATALOG_LAYOUT=flat` to list the original 153 names instead.
+Set `QIAO_MCP_CATALOG_LAYOUT=flat` to list all 156 operation names instead.
 Version 0.5.1 used the flat catalog by default.
 
-The 151 non-image operations retain their output schemas and MCP structured content
+The non-image operations retain their output schemas and MCP structured content
 (`{status, message, ...}`). Connection diagnostics also expose `connection_status`
 and `connected`; bridge templates return the resolved node, element and property IDs.
 `get_model_status` preserves QiaoTong's state in `status`. The two image-capable tools
@@ -62,6 +70,16 @@ Support overrides preserve omitted coordinate/additional settings. Supplying
 `extra_parameters` enables them unless `extra_enabled=False` explicitly clears
 them; this behavior also applies to older SDKs that support these options.
 
+### 0.7.0: MCPServer migration, discovery and durable jobs
+
+Version 0.7.0 migrates to MCP SDK 2.3.0's `MCPServer`, adds compact on-demand
+discovery and durable analysis/check jobs, and retains direct legacy calls.
+Locked installs use the published qtmodel 2.9.8. Full global/construction settings
+and live-load tracking require matching desktop capabilities. Complete track and
+reinforcement replacement remain unavailable without their desktop contracts;
+HS20 payload support does not establish native solver-export support.
+See the [changelog](CHANGELOG.md#070---2026-12-07).
+
 ### 0.6.0: domain tools and qtmodel 2.9.3
 
 Version 0.6.0 combines the local 0.5.2–0.5.9 improvements since GitHub release 0.5.1.
@@ -81,7 +99,7 @@ updates require unique, complete readback; checking queries preserve typed field
 Live-load results expose `envelope_type=1` (maximum) or `2` (minimum). See the
 changelog for solver, section-numbering, group-query and idealized support corrections.
 
-Locked installs now use qtmodel 2.9.3. With its instance context and a desktop
+Version 0.6.0 locked installs to qtmodel 2.9.3. With its instance context and a desktop
 advertising `model_instance_guard=1`, mutations and commits carry the same model
 instance identifier, including analysis worker threads. Gateway `undo_model`
 also checks model/history revisions when `model_revision_schema=1`; pending or
@@ -171,7 +189,10 @@ keeps a family, `[]` clears it, and stirrup ID `0` means unassigned. These are
 separate from the legacy current-CSAN stirrup tools.
 
 `manage_check_material` sets a full exported override or resets an explicit ID
-to its base material. `manage_check_case_definition` sets/removes concrete,
+to its base material. With desktop capability `check_material_snapshot=1`, it
+commits once and verifies the full override or its removal through the dedicated
+base-model getter. Inspect readback failures before retrying a write.
+`manage_check_case_definition` sets/removes concrete,
 seismic and strengthening model definitions with native enum values. The existing
 `run_concrete_check` imports the named concrete case after these commits; it does
 not run seismic or strengthening checks. Preserve the complete exported material
@@ -228,7 +249,7 @@ result identifier verified from QiaoTong. Definitions never start analysis.
 Vehicle/case deletion remains available through `remove_international_vehicle`
 and `remove_live_load_case` in the existing gateway.
 
-0.5.0 also tracks upstream `0687ffe` through the existing gateway
+0.5.0 also tracks upstream qtmodel 2.9 through the existing gateway
 for mass/stiffness factors, flange/effective-width definitions, statistics and
 structure merges. Model weight queries use fixed N, independent of display units.
 
@@ -269,8 +290,7 @@ qiao-mcp/
 │   └── providers/             # Backend adapters
 │       ├── __init__.py        # BridgeProvider abstract base
 │       └── qtmodel_provider.py  # QiaoTong adapter
-├── tests/                     # Offline unit, integration, and API contract tests
-└── reference-docs/            # Local reference material (not committed)
+└── tests/                     # Offline unit, integration, and API contract tests
 ```
 
 The **Provider pattern** keeps the 153 operations decoupled from any single backend. Select one with
@@ -286,7 +306,9 @@ changes. See [Backend Selection](./INTEGRATION_GUIDE.md#后端选择-backend-sel
 ### Prerequisites
 - Python >= 3.11
 - [uv](https://docs.astral.sh/uv/) package manager
-- `qtmodel` 2.6.3 – 2.9.x, except 2.9.0 (installed by `uv sync`; 2.9.3 is the current lock)
+- MCP Python SDK `>=2.3.0,<2.4` (installed by `uv sync`; locked to 2.3.0).
+  The server uses `MCPServer`; existing discovery/domain/flat catalogs remain compatible.
+- `qtmodel` 2.6.3 – 2.9.x, except 2.9.0 (installed by `uv sync`; 2.9.8 is the current lock)
 - QiaoTong software running when calling backend model, analysis, or visualization operations
   (see [Compatibility](#compatibility) for which versions pair with which)
 
@@ -447,6 +469,7 @@ where it belongs: in the dependency constraint.
 
 | Qiao-MCP           | qtmodel       | QiaoTong software                          |
 |--------------------|---------------|--------------------------------------------|
+| 0.7.0             | 2.6.3 – 2.9.x, not 2.9.0 | MCP SDK 2.3; discovery by default, 156 operations and durable jobs |
 | 0.6.0             | 2.6.3 – 2.9.x, not 2.9.0 | Same backend requirements; 15 domain tools with all 153 legacy operations |
 | 0.5.1              | 2.6.3 – 2.9.x, not 2.9.0 | With 2.9.x, QiaoTong must report model state; new commands require server support |
 | 0.5.0              | 2.6.3 – 2.9.x, not 2.9.0 | With 2.9.x, QiaoTong must report model state; new commands require server support |
@@ -459,7 +482,8 @@ one-shot bridge workflow tools cannot run on that version. This is an existing
 limitation; use 2.6.4 or later for those workflows (2.9.0 remains excluded).
 The dependency range does not guarantee every new tool on every build: missing
 methods or incompatible parameters fail explicitly before writes. The offline
-suite is run against PyPI 2.6.3, 2.6.4, 2.8.2, 2.9.1, 2.9.2 and 2.9.3, plus reference `0687ffe`.
+suite is run against PyPI 2.6.3, 2.6.4, 2.8.2, 2.9.1, 2.9.2 and 2.9.3, plus the
+upstream 2.9.2 source tree (distinct from the PyPI wheel).
 These tests verify software contracts; complete engineering acceptance remains pending.
 qtmodel 2.9.3 explicitly rejects historical check-snapshot and planned-lane add/update routes with `API_NOT_OPEN`;
 a method appearing in the SDK catalog does not prove that its desktop route exists.
@@ -523,9 +547,8 @@ fractional stage durations and the model-state requirements above.
 
 ### Upstream qtmodel 2.9 alignment
 
-The current reference is `0687ffe`, labeled 2.9.2 but different from the PyPI
-2.9.2 wheel. The earlier local baseline was `8ae651e`, whose package matched that wheel
-apart from its older version label.
+The current reference is the upstream 2.9.2 source tree, which differs from the
+PyPI 2.9.2 wheel.
 
 - **Write safety.** A write whose reply is lost raises `CommandOutcomeUnknownError`
   and is no longer resent. Qiao-MCP reports it as an unknown outcome and tells the
@@ -569,20 +592,20 @@ apart from its older version label.
 
 ### Upstream Source Changes (2026-09-04–08)
 
-These changes, first synced at `2316654` while still labeled `2.8.2`, are part of 2.9.0:
+These changes, first synced while the package was still labeled `2.8.2`, are part of 2.9.0:
 
-- `ac4dbad` moves model queries from `odb` to `mdb`. Qiao-MCP prefers the new
+- Model queries moved from `odb` to `mdb`. Qiao-MCP prefers the new
   namespace and falls back to `odb` when the method is absent. Existing-model
   section geometry uses `mdb.get_model_section_shape`; `mdb.get_section_shape`
   remains the local geometry builder. Analysis results and views stay on `odb`.
-- `bc1ee99` returns typed model records supporting `to_dict()` and `Mapping`.
+- Model queries return typed records supporting `to_dict()` and `Mapping`.
   The provider recursively converts them to plain JSON data for tools, resources
   and the API gateway, preserving original server fields. MDB query calls use
   read permission, not model-write permission, and never refresh the model.
   State-changing calls such as `calculate_section_property` still require
   model-write permission.
-- `6821413` splits model objects into domain modules and keeps `core.model_db`
-  as a compatibility export. The adapter does not depend on those internal paths.
+- Model objects are split into domain modules, with `core.model_db`
+  kept as a compatibility export. The adapter does not depend on those internal paths.
 - The September 7–8 updates add `t_out` to thickness definitions, `show_view` to
   solving, twelve analysis-setting reset APIs and three batch thickness APIs.
   Qiao-MCP exposes the two new options on its existing tools; the fifteen

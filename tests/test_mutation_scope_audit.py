@@ -23,10 +23,16 @@ def test_invalid_ids_never_turn_into_delete_all(fake_provider, name, ids):
 @pytest.mark.parametrize("name", ["remove_nodes", "remove_elements"])
 def test_explicit_confirmed_delete_all_still_works(qtmodel_wire, name):
     provider, requests = qtmodel_wire
+    if name == "remove_elements":
+        provider.get_element_data = lambda **kwargs: [{"index": 7}, {"index": 90}]
     functions = tool_fns(register_modification_tools, provider)
     functions[name](ids=None, confirm_delete_all=True)
-    assert [header for header, _ in requests] == [name.replace("_", "-").upper(), "UPDATE"]
-    assert requests[0][1] is None
+    if name == "remove_nodes":
+        assert [header for header, _ in requests] == ["REMOVE-NODES", "UPDATE"]
+        assert requests[0][1] is None
+    else:
+        assert [header for header, _ in requests] == ["DELETE-MODEL-OBJECT"] * 2 + ["UPDATE"]
+        assert [payload["index"] for _, payload in requests[:-1]] == [7, 90]
 
 
 @pytest.mark.parametrize("name", ["remove_nodes", "remove_elements"])
@@ -104,6 +110,8 @@ def test_failed_collection_read_is_not_an_empty_model(fake_provider, method, res
 
 
 def test_summary_propagates_query_failure(fake_provider):
+    fake_provider._mdb.get_model_summary = None
+    fake_provider._odb.get_model_summary = None
     fake_provider._mdb.get_node_data = Mock(side_effect=RuntimeError("bridge read rejected"))
     with pytest.raises(RuntimeError, match="bridge read rejected"):
         fake_provider.get_model_summary()
@@ -147,7 +155,7 @@ def test_partial_node_update_selects_exact_target(fake_provider):
         {"node_id": 7, "x": 1, "y": 2, "z": 3},
     ]
     fake_provider.update_node(7, z=4)
-    assert fake_provider._mdb.last("update_node")[2] == {"node_id": 7, "x": 1, "y": 2, "z": 4}
+    assert fake_provider._mdb.last("translate_nodes")[2] == {"node_ids": 7, "dx": 0, "dy": 0, "dz": 1}
 
 
 def test_partial_node_update_requires_retained_coordinates(fake_provider):

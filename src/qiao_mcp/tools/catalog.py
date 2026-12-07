@@ -1,6 +1,6 @@
 """Canonical tool registration, also usable for offline schema inspection."""
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.tools import register_modeling_tools
@@ -11,6 +11,7 @@ from qiao_mcp.tools.checking import register_checking_tools
 from qiao_mcp.tools.envelope import register_tools_with_envelope
 from qiao_mcp.tools.group_management import register_group_tools
 from qiao_mcp.tools.international_load import register_international_load_tools
+from qiao_mcp.tools.jobs import register_job_tools
 from qiao_mcp.tools.modifications import register_modification_tools
 from qiao_mcp.tools.moving_load import register_moving_load_tools
 from qiao_mcp.tools.queries import register_query_tools
@@ -34,10 +35,11 @@ TOOL_REGISTRARS = (
     register_query_tools,
     register_modification_tools,
     register_api_gateway_tools,
+    register_job_tools,
 )
 
 
-def register_tool_catalog(mcp: FastMCP, provider: BridgeProvider) -> None:
+def register_tool_catalog(mcp: MCPServer, provider: BridgeProvider) -> None:
     """Register the same complete catalog for the server and offline validation."""
     for registrar in TOOL_REGISTRARS:
         register_tools_with_envelope(mcp, registrar, provider)

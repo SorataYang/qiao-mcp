@@ -8,15 +8,15 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from conftest import ready_model_state, tool_fns
-from mcp.server.fastmcp import FastMCP
+from conftest import ready_model_state, run_async_tool, tool_fns
 
+from qiao_mcp.registration import OperationServer as MCPServer
 from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.check_snapshots import register_check_snapshot_tools
 from qiao_mcp.tools.checking import register_checking_tools
 from qiao_mcp.tools.envelope import ToolError, register_tools_with_envelope
 
-CALLS = json.loads((Path(__file__).parent / "fixtures/check_snapshots.json").read_text())["calls"]
+CALLS = json.loads((Path(__file__).parent / "fixtures/check_snapshots.json").read_text(encoding="utf-8"))["calls"]
 SNAPSHOT_CALLS = [item for item in CALLS if item["method"] in {
     "set_section_reinforcement", "remove_section_reinforcement_by_name", "set_check_stirrup", "set_element_stirrups",
     "set_check_material", "remove_check_material", "set_check_case", "remove_check_case_snapshot",
@@ -35,12 +35,41 @@ def check_wire(qtmodel_wire):
 
 @pytest.mark.parametrize("call", SNAPSHOT_CALLS)
 @pytest.mark.parametrize("gateway", [False, True])
-def test_exported_snapshot_wire(check_wire, call, gateway):
+def test_exported_snapshot_wire(check_wire, monkeypatch, call, gateway):
     p, wire = check_wire
     method = call["method"]
     if not callable(getattr(p._cdb, method, None)):
         pytest.skip("Installed qtmodel lacks model snapshots")
     kwargs = copy.deepcopy(call["kwargs"])
+    getter = None if gateway else {
+        "set_check_material": "get_check_material_snapshots", "remove_check_material": "get_check_material_snapshots",
+        "set_check_case": "get_check_case_snapshots", "remove_check_case_snapshot": "get_check_case_snapshots",
+        "set_check_stirrup": "get_model_stirrups",
+        "set_element_stirrups": "get_model_stirrups",
+        "set_section_reinforcement": "get_section_reinforcement_snapshots",
+        "remove_section_reinforcement_by_name": "get_section_reinforcement_snapshots",
+    }.get(method)
+    if getter:
+        if not callable(getattr(p._cdb, getter, None)):
+            pytest.skip(f"SDK lacks {getter}")
+        def read_snapshot():
+            wire.append((getter.replace("_", "-").upper(), None))
+            if method in {"set_section_reinforcement", "remove_section_reinforcement_by_name"}:
+                submitted = any(h == method.replace("_", "-").upper() for h, _ in wire)
+                if method == "set_section_reinforcement":
+                    return [kwargs["definition"]] if submitted else []
+                name = kwargs["section_id_name"]
+                return [] if submitted else [{**SECTION, "section_id_name": name, "section_reference_id": int(name.removeprefix("G").split("-")[0])}]
+            if method == "set_check_stirrup":
+                submitted = any(h == "SET-CHECK-STIRRUP" for h, _ in wire)
+                before = [{**kwargs["definition"], "StirrupTypeId": kwargs["original_id"]}] if kwargs.get("original_id") else []
+                return {"definitions": [kwargs["definition"]] if submitted else before, "shear": [], "torsion": []}
+            if method == "set_element_stirrups":
+                submitted = any(h == "SET-ELEMENT-STIRRUPS" for h, _ in wire)
+                return {"definitions": [], **{key: sorted(kwargs.get(key) or [], key=lambda row: row[0]) if submitted else []
+                        for key in ("shear", "torsion")}}
+            return [kwargs["definition"]] if method.startswith("set_") else []
+        monkeypatch.setattr(p._cdb, getter, read_snapshot)
     if gateway:
         result = tool_fns(register_api_gateway_tools, p)["call_qtmodel_api"](api_object="cdb", method=method, kwargs=kwargs)
     else:
@@ -56,52 +85,76 @@ def test_exported_snapshot_wire(check_wire, call, gateway):
         result = tool_fns(register_check_snapshot_tools, p)[tool](**arguments)
         assert result["committed"] is True
     assert result["status"] == "success"
-    assert [h for h, _ in wire] == [method.replace("_", "-").upper(), "UPDATE"]
-    wire[0][1].pop("version", None)
-    assert wire[0][1] == call["kwargs"]
+    first_read = [getter.replace("_", "-").upper()] if getter in {"get_model_stirrups", "get_section_reinforcement_snapshots"} else []
+    assert [h for h, _ in wire] == first_read + [method.replace("_", "-").upper(), "UPDATE"] + ([getter.replace("_", "-").upper()] if getter else [])
+    sent = wire[len(first_read)][1]
+    sent.pop("version", None)
+    assert sent == call["kwargs"]
 
 
 @pytest.mark.parametrize("call", SNAPSHOT_CALLS)
 def test_sdk_unavailable_snapshot_is_an_error_without_commit(fake_provider, monkeypatch, call):
     import qtmodel
+    from qtmodel.core import api_contract as contract
     from qtmodel.core.qt_server import QtServer
-
-    contract = pytest.importorskip("qtmodel.core.api_contract")
     header = call["method"].replace("_", "-").upper()
-    if header not in contract.UNAVAILABLE_HTTP_COMMANDS:
-        pytest.skip("SDK does not mark this snapshot route unavailable")
+    conditional = getattr(contract, "CAPABILITY_HTTP_COMMANDS", {}).get(header)
+    assert header in contract.UNAVAILABLE_HTTP_COMMANDS or conditional is not None
     # Keep the real send_command guard: transport-mock tests above check payloads,
     # but alone cannot prove that the desktop route is available.
-    connect = Mock(side_effect=AssertionError("Unexpected connection for an unavailable route"))
+    connect = Mock(side_effect=None if conditional else AssertionError("Unexpected connection for an unavailable route"))
     monkeypatch.setattr(QtServer, "_ensure_connection", connect)
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
+    post = Mock(side_effect=AssertionError("Unsupported desktop must not receive a write"))
+    monkeypatch.setattr(QtServer, "_post", post)
     fake_provider._cdb = qtmodel.cdb
     functions = tool_fns(register_api_gateway_tools, fake_provider)
     with pytest.raises(ToolError, match="API_NOT_OPEN"):
         functions["call_qtmodel_api"](
             api_object="cdb", method=call["method"], kwargs=copy.deepcopy(call["kwargs"]),
         )
-    connect.assert_not_called()
+    if conditional:
+        connect.assert_called_once()
+    else:
+        connect.assert_not_called()
+    post.assert_not_called()
     assert fake_provider._mdb.calls == []
 
 
-def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, monkeypatch):
+def test_sdk_unavailable_snapshot_tool_does_not_report_success(fake_provider, monkeypatch, snapshot_qtmodel):
     import qtmodel
+    from qtmodel.core import api_contract as contract
     from qtmodel.core.qt_server import QtServer
-
-    contract = pytest.importorskip("qtmodel.core.api_contract")
-    if "SET-SECTION-REINFORCEMENT" not in contract.UNAVAILABLE_HTTP_COMMANDS:
-        pytest.skip("SDK does not mark this snapshot route unavailable")
-    connect = Mock(side_effect=AssertionError("Unexpected connection for an unavailable route"))
+    conditional = getattr(contract, "CAPABILITY_HTTP_COMMANDS", {}).get("SET-SECTION-REINFORCEMENT")
+    assert "SET-SECTION-REINFORCEMENT" in contract.UNAVAILABLE_HTTP_COMMANDS or conditional is not None
+    connect = Mock(side_effect=None if conditional else AssertionError("Unexpected connection for an unavailable route"))
     monkeypatch.setattr(QtServer, "_ensure_connection", connect)
+    monkeypatch.setattr(QtServer, "_last_connection_status", {"server": {}})
+    post = Mock(side_effect=AssertionError("Unsupported desktop must not receive a write"))
+    monkeypatch.setattr(QtServer, "_post", post)
     fake_provider._cdb = qtmodel.cdb
     functions = tool_fns(register_check_snapshot_tools, fake_provider)
+    if not snapshot_qtmodel:
+        assert not callable(getattr(qtmodel.cdb, "get_section_reinforcement_snapshots", None))
+        with pytest.raises(ToolError, match=r"Installed qtmodel does not support cdb\.get_section_reinforcement_snapshots"):
+            functions["set_section_reinforcement"](definition=SECTION)
+        connect.assert_not_called()
+        post.assert_not_called()
+        assert fake_provider._mdb.calls == []
+        return
+    assert callable(getattr(qtmodel.cdb, "get_section_reinforcement_snapshots", None))
     with pytest.raises(ToolError, match="API_NOT_OPEN"):
         functions["set_section_reinforcement"](definition=SECTION)
-    connect.assert_not_called()
+    if conditional:
+        connect.assert_called_once()
+    else:
+        connect.assert_not_called()
+    post.assert_not_called()
     assert fake_provider._mdb.calls == []
 
 
 def test_inactive_parameters_and_bar_points_are_preserved(fake_provider):
+    fake_provider._cdb.get_section_reinforcement_snapshots = Mock(side_effect=[[], [SECTION]])
     result = tool_fns(register_check_snapshot_tools, fake_provider)["set_section_reinforcement"](definition=SECTION)
     native = fake_provider._cdb.last("set_section_reinforcement")[2]["definition"]
     assert native == SECTION
@@ -119,7 +172,7 @@ def test_inactive_parameters_and_bar_points_are_preserved(fake_provider):
     {"section_id_name": " "},
 ])
 def test_bad_snapshot_is_rejected_before_guard(fake_provider, patch):
-    mcp = FastMCP("snapshots")
+    mcp = MCPServer("snapshots")
     register_tools_with_envelope(mcp, register_check_snapshot_tools, fake_provider)
     fake_provider.ensure_operation_allowed = Mock()
     with pytest.raises(ToolError):
@@ -138,6 +191,8 @@ def test_complete_snapshot_rejects_missing_fields(fake_provider, field):
 
 @pytest.mark.parametrize("identifier", ["1", "1-I", "1-J", "G7-2"])
 def test_complete_identifiers_use_by_name_endpoint(fake_provider, identifier):
+    before = {**SECTION, "section_id_name": identifier, "section_reference_id": int(identifier.removeprefix("G").split("-")[0])}
+    fake_provider._cdb.get_section_reinforcement_snapshots = Mock(side_effect=[[before], []])
     tool_fns(register_check_snapshot_tools, fake_provider)["remove_section_reinforcement"](section_id_name=identifier)
     assert fake_provider._cdb.calls == [("remove_section_reinforcement_by_name", (), {"section_id_name": identifier})]
     assert fake_provider._mdb.count("update_model") == 1
@@ -157,6 +212,7 @@ def test_snapshot_tools_require_model_permission(fake_provider, state):
 
 
 def test_snapshot_does_not_require_a_current_csan_case(fake_provider):
+    fake_provider._cdb.get_section_reinforcement_snapshots = Mock(side_effect=[[], [SECTION]])
     state = ready_model_state()
     state["model_state"]["capabilities"]["check_model"] = False
     fake_provider.get_model_state = lambda: state
@@ -176,7 +232,13 @@ def test_missing_snapshot_api_fails_explicitly(fake_provider):
     ([[1, 3, 0, 3, 0]], [[1, 3, 0]]),
 ])
 def test_assignment_none_empty_and_zero_are_distinct(fake_provider, shear, torsion):
-    tool_fns(register_check_snapshot_tools, fake_provider)["set_element_stirrups"](request={"shear": shear, "torsion": torsion})
+    definition = {**next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_stirrup"), "StirrupTypeId": 3}
+    before = {"definitions": [definition], "shear": [[2, 0, 3, 0, 3]], "torsion": [[2, 0, 3]]}
+    after = {"definitions": [definition], "shear": before["shear"] if shear is None else shear,
+             "torsion": before["torsion"] if torsion is None else torsion}
+    fake_provider._cdb.get_model_stirrups = Mock(side_effect=[before, after])
+    result = tool_fns(register_check_snapshot_tools, fake_provider)["set_element_stirrups"](request={"shear": shear, "torsion": torsion})
+    assert result["data"] == after
     assert fake_provider._cdb.calls == [("set_element_stirrups", (), {"shear": shear, "torsion": torsion})]
     assert fake_provider._mdb.count("update_model") == 1
 
@@ -189,7 +251,7 @@ def test_assignment_none_empty_and_zero_are_distinct(fake_provider, shear, torsi
     {"torsion": [[1, 1.5, 0]]},
 ])
 def test_invalid_assignments_fail_before_guard(fake_provider, assignment):
-    mcp = FastMCP("assignments")
+    mcp = MCPServer("assignments")
     register_tools_with_envelope(mcp, register_check_snapshot_tools, fake_provider)
     fake_provider.ensure_operation_allowed = Mock()
     with pytest.raises(ToolError):
@@ -200,6 +262,10 @@ def test_invalid_assignments_fail_before_guard(fake_provider, assignment):
 def test_stirrup_rename_passes_explicit_original_id_without_unit_conversion(fake_provider):
     definition = copy.deepcopy(next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_stirrup"))
     definition["StirrupTypeId"] = 8
+    fake_provider._cdb.get_model_stirrups = Mock(side_effect=[
+        {"definitions": [{**definition, "StirrupTypeId": 1}], "shear": [], "torsion": []},
+        {"definitions": [definition], "shear": [], "torsion": []},
+    ])
     tool_fns(register_check_snapshot_tools, fake_provider)["set_check_stirrup_snapshot"](definition=definition, original_id=1)
     assert fake_provider._cdb.last("set_check_stirrup")[2] == {"definition": definition, "original_id": 1}
     assert definition["StirrupType"] == 0
@@ -215,6 +281,7 @@ def test_stirrup_snapshot_rejects_partial_legacy_definition(fake_provider):
 def test_material_snapshot_preserves_zero_false_and_extended_properties(fake_provider):
     definition = copy.deepcopy(next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_material"))
     definition["parameters"]["future_property"] = {"enabled": False, "points": [[0, 0], [1.5, 2]]}
+    fake_provider._cdb.get_check_material_snapshots = Mock(return_value=[definition])
     tool_fns(register_check_snapshot_tools, fake_provider)["manage_check_material"](request={"action": "set", "definition": definition})
     assert fake_provider._cdb.last("set_check_material")[2]["definition"] == definition
     assert definition["elastic_modulus"] == 30000000000.0
@@ -232,7 +299,7 @@ def test_material_snapshot_preserves_zero_false_and_extended_properties(fake_pro
     ("manage_check_case_definition", {"action": "set", "definition": {"family": "concrete", "index": 1}}),
 ])
 def test_invalid_management_requests_fail_before_guard(fake_provider, tool, value):
-    mcp = FastMCP("snapshots")
+    mcp = MCPServer("snapshots")
     register_tools_with_envelope(mcp, register_check_snapshot_tools, fake_provider)
     fake_provider.ensure_operation_allowed = Mock()
     with pytest.raises(ToolError):
@@ -243,7 +310,7 @@ def test_invalid_management_requests_fail_before_guard(fake_provider, tool, valu
 def test_material_nonfinite_nested_property_fails_before_guard(fake_provider):
     definition = copy.deepcopy(next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_material"))
     definition["parameters"]["future_curve"] = [[1, float("nan")]]
-    mcp = FastMCP("snapshots")
+    mcp = MCPServer("snapshots")
     register_tools_with_envelope(mcp, register_check_snapshot_tools, fake_provider)
     fake_provider.ensure_operation_allowed = Mock()
     with pytest.raises(ToolError):
@@ -306,9 +373,12 @@ def test_model_snapshots_commit_before_named_concrete_import_and_solve(fake_prov
     p._mdb.update_model = commit
     p._cdb.import_concrete_check_case = import_case
     p._cdb.solve_concrete_check = solve
+    p._cdb.get_section_reinforcement_snapshots = lambda: [committed["set_section_reinforcement"]["definition"]] if "set_section_reinforcement" in committed else []
     fns = tool_fns(register_check_snapshot_tools, p)
     fns["set_section_reinforcement"](definition=SECTION)
     material = next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_material")
+    p._cdb.get_check_material_snapshots = lambda: [committed["set_check_material"]["definition"]]
+    p._cdb.get_check_case_snapshots = lambda: [committed["set_check_case"]["definition"]]
     case = next(c["kwargs"]["definition"] for c in CALLS if c["method"] == "set_check_case")
     fns["manage_check_material"](request={"action": "set", "definition": material})
     fns["manage_check_case_definition"](request={"action": "set", "definition": case})
@@ -316,6 +386,6 @@ def test_model_snapshots_commit_before_named_concrete_import_and_solve(fake_prov
     state = ready_model_state()
     state["model_state"]["capabilities"]["modify_model"] = False
     p.get_model_state = lambda: state
-    result = tool_fns(register_checking_tools, p)["run_concrete_check"](name=case["name"], max_wait_seconds=12)
+    result = run_async_tool(tool_fns(register_checking_tools, p)["run_concrete_check"], name=case["name"], max_wait_seconds=12)
     assert events[-2:] == ["import", "solve"]
     assert "get_check_data" in result["message"]

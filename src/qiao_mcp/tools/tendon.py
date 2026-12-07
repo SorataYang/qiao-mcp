@@ -3,12 +3,12 @@ MCP Tools for prestress tendon operations.
 预应力钢束操作工具
 
 Provides tools for defining tendon properties, geometries,
-and applying prestress forces.
+and applying prestress control stresses.
 """
 
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
@@ -22,7 +22,7 @@ from qiao_mcp.tools.schemas import (
 )
 
 
-def register_tendon_tools(mcp: FastMCP, provider: BridgeProvider):
+def register_tendon_tools(mcp: MCPServer, provider: BridgeProvider):
     """Register tendon-related MCP tools."""
 
     @mcp.tool()
@@ -132,6 +132,10 @@ def register_tendon_tools(mcp: FastMCP, provider: BridgeProvider):
         [x, z, r] where r is the fillet radius (0 for sharp points).
         钢束线形位于XZ平面，控制点为 [x, z, r]，r为圆弧半径（0为折点）。
 
+        For bottom-following four-value points or relevant_elements on supporting
+        SDK builds, discover mdb.add_tendon_2d with list_qtmodel_api and use
+        call_qtmodel_api. This dedicated tool retains three-value profile points.
+
         Use for a planar tendon profile; add_tendon_3d accepts spatial points.
         Create the referenced property with create_tendon_property first. This
         defines the tendon path, while apply_prestress adds its structural load.
@@ -141,7 +145,8 @@ def register_tendon_tools(mcp: FastMCP, provider: BridgeProvider):
         point_insert is a coordinate triple or [end, direction, element_id] for
         track positioning. symmetry selects the mirroring end or an asymmetric
         profile; num is the tendon count, not the number of control points.
-        Lengths and coordinates are forwarded in the bridge convention.
+        Straight positioning uses the global +X direction. Lengths and coordinates
+        are forwarded in the bridge convention.
 
         Writes the full geometry and refreshes the model; a repeated name can
         replace an existing tendon. Read get_tendon_info before updating a path.
@@ -210,14 +215,15 @@ def register_tendon_tools(mcp: FastMCP, provider: BridgeProvider):
         Args:
             case_name: Load case name for the prestress (预应力荷载工况名)
             tendon_name: Tendon name or list of tendon names (钢束名称或名称列表)
-            force: Native prestress value, forwarded without conversion; the SDK
-                does not declare a fixed unit here. Verify using QiaoTong's
-                prestress definition/export (原生预应力值，不换算；单位须按桥通核验)
+            force: Tendon tension control stress in Pa, forwarded without conversion.
+                The historical parameter name is force; this is not axial force in N.
+                For example, 1395 MPa is supplied as 1395e6 Pa; choose the value for
+                the actual design (张拉控制应力，单位 Pa，历史参数名 force，不自动换算)
             tension_type: Tension end (张拉方式): 0=start(始端), 1=end(末端), 2=both(两端)
             group_name: Load group name (荷载组名)
 
         Returns:
-            Summary of requested force, tendon count and case. Run analysis before
+            Summary of requested control stress, tendon count and case. Run analysis before
             get_tendon_loss_results; successful load creation alone supplies no losses.
         """
         try:
@@ -232,9 +238,9 @@ def register_tendon_tools(mcp: FastMCP, provider: BridgeProvider):
             )
             count = 1 if isinstance(tendon_name, str) else len(tendon_name)
             return (
-                f"Prestress value {force} (native units) applied to {count} tendon(s) "
+                f"Prestress control stress {force} Pa applied to {count} tendon(s) "
                 f"in case '{case_name}' "
-                f"(预应力原生值 {force} 已施加到 {count} 根钢束)"
+                f"(张拉控制应力 {force} Pa 已施加到 {count} 根钢束)"
             )
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
@@ -299,7 +305,8 @@ def register_tendon_tools(mcp: FastMCP, provider: BridgeProvider):
         Every control point is [x, y, z, fillet_radius] and order is preserved.
         position_type changes the meaning of point_insert: straight positioning
         takes three coordinates, while track positioning takes end, direction
-        and a real element ID. Use the bridge's coordinate and length convention;
+        and a real element ID. Straight positioning uses the global +X direction.
+        Use the bridge's coordinate and length convention;
         the wrapper performs no geometric or unit conversion.
 
         Writes the full definition and refreshes the model. A repeated name can

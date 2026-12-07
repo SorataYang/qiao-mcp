@@ -5,12 +5,13 @@ import json
 import threading
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 from conftest import ready_model_state, tool_fns
 
-from qiao_mcp.domain_server import DomainFastMCP
+from qiao_mcp.domain_server import DomainMCPServer
+from qiao_mcp.jobs import JobStore, start_job
 from qiao_mcp.providers.qtmodel_provider import QtModelProvider
 from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.catalog import register_tool_catalog
@@ -29,7 +30,8 @@ def guarded_native(fake_provider, monkeypatch):
     )):
         pytest.skip("Installed qtmodel lacks instance/revision contexts")
     snapshot = ready_model_state()
-    snapshot["server"] = {"model_instance_guard": 1, "model_revision_schema": 1}
+    snapshot["server"] = {"model_instance_guard": 1, "model_revision_schema": 1,
+                          "runtime_error_schema": 1, "node_merge_confirmation": 1}
     snapshot["model_state"].update(
         model_instance_id="project-a", model_revision="state-a", history_revision="history-a",
         pending_command_count=0, model_revision_uncertain=False,
@@ -46,6 +48,7 @@ def guarded_native(fake_provider, monkeypatch):
         return SimpleNamespace(status_code=code, text=text)
 
     monkeypatch.setattr(QtServer, "_ensure_connection", classmethod(lambda cls: None))
+    monkeypatch.setattr(QtServer, "_last_connection_status", snapshot)
     monkeypatch.setattr(QtServer, "_post", classmethod(post))
     fake_provider._mdb, fake_provider._odb, fake_provider._cdb = qtmodel.mdb, qtmodel.odb, qtmodel.cdb
     fake_provider.get_model_state = lambda: deepcopy(snapshot)
@@ -58,11 +61,70 @@ def assert_scope_cleared(server, wire):
     assert QtModelProvider._bound_model_instance.get() is None
 
 
+@pytest.mark.parametrize("action", ["add", "update"])
+@pytest.mark.parametrize("family", ["vehicle", "live_load_case"])
+@pytest.mark.parametrize("outcome", ["success", "rejected", "timeout"])
+def test_international_native_payload_keeps_guards_without_replay(guarded_native, action, family, outcome):
+    from requests.exceptions import ReadTimeout
+
+    provider, _, wire, sdk = guarded_native
+    method = f"{action}_international_{family}"
+    kwargs = {"name": "定义"}
+    if family == "live_load_case":
+        kwargs.update(influence_plane="影响面", sub_cases=[{"vehicle_name": "车辆", "lane_names": ["车道"]}])
+
+    def response(header, body):
+        if outcome == "timeout":
+            raise ReadTimeout("reply lost")
+        return (409, "strict DTO rejected") if outcome == "rejected" else (200, "")
+
+    wire.response = response
+    tool = tool_fns(register_api_gateway_tools, provider)["call_qtmodel_api"]
+    with sdk.require_model_edit_ready():
+        if outcome == "success":
+            tool(api_object="mdb", method=method, kwargs=kwargs)
+            assert len(wire.calls) == 2
+            assert wire.calls[1][0] == "UPDATE"
+        else:
+            with pytest.raises(ToolError):
+                tool(api_object="mdb", method=method, kwargs=kwargs)
+            assert len(wire.calls) == 1
+    for _header, payload in wire.calls:
+        assert payload["expected_model_instance_id"] == "project-a"
+        assert payload["require_edit_ready"] is True
+        assert "version" not in payload
+    wire.response = lambda header, body: (200, "")
+    assert_scope_cleared(sdk, wire)
+
+
+@pytest.mark.parametrize("kind", ["analysis", "concrete_check"])
+def test_durable_job_submission_carries_native_instance(guarded_native, tmp_path, kind):
+    provider, _, wire, sdk = guarded_native
+
+    def response(header, body):
+        if header in {"GET-PROJECT-SOLVE-STATUS", "GET-CONCRETE-CHECK-SOLVE-STATUS"}:
+            return 200, json.dumps({"state": "idle", "started_at": None})
+        if header in {"DO-SOLVE", "SOLVE-CONCRETE-CHECK"}:
+            return 200, json.dumps({"state": "running", "started_at": "T1", "is_running": True})
+        return 200, "{}"
+
+    wire.response = response
+    job = start_job(JobStore(tmp_path / "jobs.db"), provider, "request-native", {
+        "kind": kind, "name": "C1" if kind == "concrete_check" else "", "show_view": False,
+    })
+    assert job["state"] == "running", job
+    writes = [(h, b) for h, b in wire.calls if not h.startswith("GET-")]
+    assert writes
+    for _, body in writes:
+        assert "project-a" in json.dumps(body)
+    assert_scope_cleared(sdk, wire)
+
+
 @pytest.mark.parametrize("layout", ["domains", "flat"])
 def test_all_group_mutations_and_commits_keep_one_model(guarded_native, layout):
     provider, _, wire, sdk = guarded_native
     provider.get_model_state = Mock(side_effect=provider.get_model_state)
-    server = DomainFastMCP("guard-test", catalog_layout=layout)
+    server = DomainMCPServer("guard-test", catalog_layout=layout)
     register_tool_catalog(server, provider)
     fields = {"name": "girder", "element_ids": [2, 3]}
     if layout == "domains":
@@ -71,7 +133,7 @@ def test_all_group_mutations_and_commits_keep_one_model(guarded_native, layout):
         }))
     else:
         result = asyncio.run(server.call_tool("create_structure_group", fields))
-    assert result[1]["status"] == "success"
+    assert result.structured_content["status"] == "success"
     assert len(wire.calls) == 4
     assert [header for header, _ in wire.calls].count("UPDATE") == 2
     assert all(body["expected_model_instance_id"] == "project-a" for _, body in wire.calls)
@@ -196,9 +258,8 @@ def test_read_and_initialization_keep_their_payload_contracts(guarded_native):
 
 def test_analysis_worker_receives_instance_context(guarded_native, monkeypatch):
     provider, _, wire, sdk = guarded_native
-    server = DomainFastMCP("guard-solve")
+    server = DomainMCPServer("guard-solve")
     register_tool_catalog(server, provider)
-    monkeypatch.setattr(server, "get_context", lambda: Mock(report_progress=AsyncMock()))
     threads = []
 
     def solve(**kwargs):
@@ -210,7 +271,7 @@ def test_analysis_worker_receives_instance_context(guarded_native, monkeypatch):
     result = asyncio.run(server.call_tool("analyze_model", {
         "request": {"operation": "run_analysis", "read_timeout": 60},
     }))
-    assert result[1]["status"] == "success"
+    assert result.structured_content["status"] == "success"
     assert threads and threads[0] != threading.get_ident()
     assert wire.calls == [("DO-SOLVE", {"expected_model_instance_id": "project-a"})]
     assert_scope_cleared(sdk, wire)

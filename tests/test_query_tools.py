@@ -1,5 +1,7 @@
 """合并查询工具行为测试：kind 分发、分页限流、必填参数校验。"""
 
+from unittest.mock import Mock
+
 import pytest
 from conftest import tool_fns, tool_text
 
@@ -101,6 +103,75 @@ def test_special_results_modal_dispatch(fake_provider, monkeypatch):
     fns = _fns(fake_provider)
     text = tool_text(fns["get_special_results"](kind="vibration_modal", mode=2))
     assert "1.23" in text
+
+
+@pytest.mark.parametrize("stage,increment", [(1, 1), (2, 2), (-2, 1)])
+def test_cable_length_keeps_selectors_and_native_values(fake_provider, stage, increment):
+    rows = [{"element_id": 9, "unstressed_length": -0.003125,
+             "cos_a_xi": 0.0, "cos_a_yi": 0.0, "cos_a_zi": 0.0,
+             "cos_a_xj": 0.0, "cos_a_yj": 0.0, "cos_a_zj": 0.0,
+             "dx": 0.0, "dy": 0.0, "dz": 0.0}]
+    fake_provider._odb.get_cable_element_length = Mock(return_value=rows)
+    result = _fns(fake_provider)["get_special_results"](
+        kind="cable_element_length", ids=[9], stage_id=stage, increment_type=increment)
+    fake_provider._odb.get_cable_element_length.assert_called_once_with([9], stage, increment)
+    assert result["data"] == rows
+    assert result["source"]["selectors"]["stage_id"] == stage
+    assert result["source"]["selectors"]["increment_type"] == increment
+    assert fake_provider._mdb.calls == []
+
+
+@pytest.mark.parametrize("stage,increment", [(0, 1), (-1, 2), (99, 1)])
+def test_cable_length_backend_rejection_is_not_retried_or_replaced(fake_provider, stage, increment):
+    fake_provider._odb.get_cable_element_length = Mock(side_effect=RuntimeError("Native cable result unavailable"))
+    with pytest.raises(ToolError, match="Native cable result unavailable"):
+        _fns(fake_provider)["get_special_results"](
+            kind="cable_element_length", ids=[9], stage_id=stage, increment_type=increment)
+    fake_provider._odb.get_cable_element_length.assert_called_once_with([9], stage, increment)
+    assert fake_provider._mdb.calls == []
+
+
+def test_concurrent_force_preserves_native_components_and_selection(fake_provider):
+    rows = [{"element_id": 9, "force_i": {"Fx": -3.125, "Fy": 1.0, "Fz": 2.0,
+             "Mx": 4.0, "My": 5.0, "Mz": 6.0}, "force_j": {"Fx": 7.0, "Fy": 8.0,
+             "Fz": 9.0, "Mx": 10.0, "My": 11.0, "Mz": 12.0}}]
+    name = "SM:并发:诊断_Mz最小"
+    fake_provider._odb.get_concurrent_force = Mock(return_value=rows)
+    result = _fns(fake_provider)["get_special_results"](kind="concurrent_force", ids=[9], case_name=name)
+    fake_provider._odb.get_concurrent_force.assert_called_once_with([9], name)
+    assert result["data"] == rows
+    assert result["source"]["selectors"]["case_name"] == name
+    assert fake_provider._mdb.calls == []
+
+
+def test_concurrent_force_rejection_is_not_retried_with_fewer_ids(fake_provider):
+    fake_provider._odb.get_concurrent_force = Mock(side_effect=RuntimeError("Native concurrent result missing"))
+    with pytest.raises(ToolError, match="Native concurrent result missing"):
+        _fns(fake_provider)["get_special_results"](kind="concurrent_force", ids=[9, 999], case_name="SM:诊断_Fx最大")
+    fake_provider._odb.get_concurrent_force.assert_called_once_with([9, 999], "SM:诊断_Fx最大")
+    assert fake_provider._mdb.calls == []
+
+
+@pytest.mark.parametrize("kind,method", [
+    ("elastic_link_force", "get_elastic_link_force"),
+    ("constraint_equation_force", "get_constrain_equation_force"),
+])
+@pytest.mark.parametrize("stage,component,increment,envelope,name", [
+    (2, 2, 2, 0, ""), (2, 3, 1, 0, ""),
+    (0, 1, 1, 2, ""), (-1, 1, 1, 0, "ST:运营:边界"),
+])
+def test_boundary_force_rejection_preserves_every_id_without_retry(
+    fake_provider, kind, method, stage, component, increment, envelope, name,
+):
+    query = Mock(side_effect=RuntimeError("Native boundary result incomplete"))
+    setattr(fake_provider._odb, method, query)
+    with pytest.raises(ToolError, match="Native boundary result incomplete"):
+        _fns(fake_provider)["get_special_results"](
+            kind=kind, ids=[7, 99999], stage_id=stage, result_kind=component,
+            increment_type=increment, envelop_type=envelope, case_name=name,
+        )
+    query.assert_called_once_with([7, 99999], component, stage, envelope, increment, name)
+    assert fake_provider._mdb.calls == []
 
 
 # ── qtmodel 2.8 概览接口（mdb_model_overview / get_structure_group_summaries）──

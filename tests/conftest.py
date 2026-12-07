@@ -3,9 +3,9 @@
 import base64
 
 import pytest
-from mcp.server.fastmcp import FastMCP
 
 from qiao_mcp.providers.qtmodel_provider import QtModelProvider
+from qiao_mcp.registration import OperationServer as MCPServer
 
 PNG_BASE64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG9s"
@@ -74,7 +74,22 @@ def fake_provider():
     p._odb = FakeDb()
     p._cdb = FakeDb()
     p.get_model_state = ready_model_state
+    p.get_connection_status = lambda: {
+        "status": "connected", "connected": True,
+        "server": {"construction_stage_definition": 1},
+    }
     return p
+
+
+@pytest.fixture
+def stage_readback(monkeypatch):
+    """Supply a known stage when a test concerns update payloads, not readback."""
+    def install(provider, name, sub_steps=()):
+        monkeypatch.setattr(provider._mdb, "get_stage_names", lambda: [name], raising=False)
+        monkeypatch.setattr(provider._mdb, "get_construction_stage_definition", lambda stage_id: {
+            "schema": 1, "stage_id": stage_id, "name": name, "sub_steps": list(sub_steps),
+        }, raising=False)
+    return install
 
 
 @pytest.fixture
@@ -91,15 +106,58 @@ def qtmodel_wire(fake_provider, monkeypatch):
         requests.append((header, json.loads(command) if command else None))
         return ""
 
+    fake_provider._sdk_send_command = QtServer.send_command
     monkeypatch.setattr(QtServer, "send_command", staticmethod(record))
+    # SDK 2.9.5 also probes capabilities before serializing stage sub-steps.
+    # This fixture exercises a supported wire contract entirely in memory.
+    monkeypatch.setattr(QtServer, "get_connection_status", staticmethod(lambda: {
+        "status": "connected", "connected": True, "compatible": True,
+        "server": {"construction_stage_definition": 1},
+    }))
     fake_provider._mdb = qtmodel.mdb
     fake_provider._odb = qtmodel.odb
     fake_provider._cdb = qtmodel.cdb
+    fake_provider.get_connection_status = lambda: QtServer.get_connection_status()
     return fake_provider, requests
 
 
+@pytest.fixture(scope="session")
+def reviewed_qtmodel_version():
+    """Use reviewed package contracts and reject stale editable metadata."""
+    from importlib.metadata import version
+
+    import qtmodel
+    from packaging.version import Version
+
+    installed = Version(version("qtmodel"))
+    assert str(installed) in {"2.9.3", "2.9.5", "2.9.6", "2.9.7", "2.9.8", "2.9.9"}, (
+        f"Unreviewed qtmodel test contract: {installed}"
+    )
+    assert Version(qtmodel.__version__) == installed, "SDK source and installed metadata must agree"
+    return installed
+
+
+@pytest.fixture(scope="session")
+def legacy_qtmodel(reviewed_qtmodel_version):
+    """The stage/runtime contract changed after the reviewed 2.9.3 release."""
+    return str(reviewed_qtmodel_version) == "2.9.3"
+
+
+@pytest.fixture(scope="session")
+def snapshot_qtmodel(reviewed_qtmodel_version):
+    """Full settings, tracking and axle markers first shipped in 2.9.7."""
+    from packaging.version import Version
+    return reviewed_qtmodel_version >= Version("2.9.7")
+
+
+@pytest.fixture(scope="session")
+def stage_delete_requires_definition(reviewed_qtmodel_version):
+    """2.9.5/2.9.6 gated deletion; 2.9.7 restored the independent desktop route."""
+    return str(reviewed_qtmodel_version) in {"2.9.5", "2.9.6"}
+
+
 def tool_fns(register, provider, wrap=True):
-    """注册工具到临时 FastMCP 实例并返回 {工具名: 可调用函数}。
+    """注册工具到临时 MCPServer 实例并返回 {工具名: 可调用函数}。
 
     wrap=True（默认）返回经 envelope 包装的函数，与生产一致：
     成功返回 dict，失败/校验抛 ToolError/ToolInputError。
@@ -112,12 +170,12 @@ def tool_fns(register, provider, wrap=True):
     if isinstance(provider, QtModelProvider) and "get_model_state" not in vars(provider):
         provider.get_model_state = ready_model_state
 
-    mcp = FastMCP("test")
+    mcp = MCPServer("test")
     if wrap:
         register_tools_with_envelope(mcp, register, provider)
     else:
         register(mcp, provider)
-    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}
+    return {t.name: t.fn for t in mcp.registered_tools.values()}
 
 
 def tool_text(result):
@@ -129,3 +187,12 @@ def tool_text(result):
         parts = [str(v) for k, v in result.items() if k != "status"]
         return " ".join(parts) if parts else str(result)
     return str(result)
+
+
+def run_async_tool(fn, **kwargs):
+    """Invoke an async handler with the Context normally supplied by MCPServer."""
+    import asyncio
+
+    from mcp.server.mcpserver import Context
+
+    return asyncio.run(fn(ctx=Context(), **kwargs))
