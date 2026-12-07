@@ -179,6 +179,10 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         flange definitions/effective-width calculation ("flange", "effective_width"),
         model statistics ("statistics", "weight_table"), merge_node_groups,
         merge_frame_elements, merge_plate_elements and move_nodes_by_offsets.
+        Supporting source builds extend mdb.add_tendon_2d/update_tendon with
+        relevant_elements and expose cdb.get_report_concrete_check_snapshot.
+        Discover these signatures in the installed build; source-build features
+        cannot be inferred from the version number alone.
         These long-tail methods remain available here; common transversal,
         international and model-check snapshots also have dedicated tools.
 
@@ -275,6 +279,23 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         delete settings, and arrange_thickness_ids renumbers thickness references;
         only call them when that change is intended.
         （板厚批量操作不接受区间字符串；重置会删除分析设置，整理板厚会更改编号。）
+
+        Supporting source builds accept two-dimensional vertical tendon points
+        [x, z, r, follow_bottom] in mdb.add_tendon_2d/update_tendon, with the fourth
+        value 0 or 1 (1 follows the bottom slab), plus relevant_elements as a list
+        of positive element IDs. Three-value points remain valid. Lateral points
+        still have three values; 3D points retain [x, y, z, r]. Omitting
+        relevant_elements leaves association to QiaoTong. Discover the signature
+        first; locked qtmodel 2.9.8 rejects these extensions without a write.
+        update_tendon replaces the full definition, so read the existing tendon
+        and preserve all desired fields. These geometry calls do not solve.
+
+        cdb.get_report_concrete_check_snapshot(case_name="") requires a supporting
+        SDK and desktop report_concrete_check_snapshot=1. It reads registered
+        definitions and the current project's bound CSAN summaries, without an
+        UPDATE or a solve, and retains check_model permission checks. Missing
+        methods or capabilities fail explicitly. Returned summaries do not prove
+        current results or engineering correctness; this is not a report generator.
 
         update_live_load_setting replaces the complete live-load calculation
         settings. With live_load_tracking_settings=1, reaction_concurrent and

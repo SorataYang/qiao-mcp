@@ -150,10 +150,12 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                 "load_cases" (荷载工况名), "nodal_force_loads" (节点力),
                 "nodal_displacement_loads" (节点位移/沉降), "beam_element_loads" (梁单元荷载),
                 "plate_element_loads" (板单元荷载), "initial_tension_loads" (初拉力),
-                "cable_length_loads" (索长荷载), "pre_stress_loads" (预应力荷载),
+                "cable_length_loads" (索长荷载), "pre_stress_loads" (预应力荷载；
+                force/tension_stress 为张拉控制应力 Pa，tension_force 为单根钢束张拉力 N；
+                新字段仅在后端提供时返回，不据此推断已求解损失),
                 "node_masses" (节点质量；旧版 mass_info 为 [X质量, X惯量, Y惯量, Z惯量]，
                 不含 Y/Z 平动质量，不可当作完整六自由度质量或直接写回),
-                "tendon_properties" (钢束特性),
+                "tendon_properties" (钢束特性；后端可附 strength 及 strength_unit="Pa"),
                 "deviation_parameters" (制造偏差参数), "deviation_loads" (制造偏差荷载)
                 ── 施工阶段 Stages ──
                 "stages" (施工阶段名), "stage_elements" (阶段内单元, 需 stage_id),

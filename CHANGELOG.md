@@ -73,6 +73,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SDK Discovery and Tasks extensions are not enabled by this migration.
 - Update the reproducible qtmodel lock from 2.9.3 to the published 2.9.8 package;
   retain the existing dependency range and compatibility with reviewed older SDKs.
+- Clarify that `apply_prestress.force` is tension control stress in Pa and is
+  forwarded unchanged. Preserve backend-provided tendon strength, control stress
+  and per-tendon force fields without fabricating unit metadata or solved results.
+- Document and verify gateway support for source-build 2D tendon bottom-following
+  points and associated element IDs, plus the capability-gated concrete-check
+  report snapshot. Unsupported SDKs reject these requests without a write.
 
 ### Upgrade notes and known limitations
 
@@ -82,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Locked installs use qtmodel 2.9.8. qtmodel 2.9.5/2.9.6 also require
   `construction_stage_definition=1` for stage deletion. qtmodel 2.9.7/2.9.8 restore
   the independent deletion route; desktop dependency errors still stop the commit.
+- Source-build tendon/report extensions are not part of the published 2.9.8 lock.
+  Inspect actual installed signatures and desktop capabilities before using them;
+  a source build's version label alone does not establish feature availability.
+  The dedicated `create_tendon_2d` tool keeps its three-value point schema.
 - Published qtmodel 2.9.5 and 2.9.6 also lack complete global/construction/track
   setting set/get pairs, concurrent reaction settings and section-reinforcement
   snapshot readback. They still reject the native AASHTO terminal axle spacing
