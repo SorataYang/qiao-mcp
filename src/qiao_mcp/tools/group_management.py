@@ -303,11 +303,10 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         computed result arrays. Read get_model_data(kind="stages") afterwards,
         configure analysis and call run_analysis when new results are required.
 
-        Requires the desktop capability construction_stage_definition=1. The
-        current restricted stage API does not provide dependency checks on its
-        merge route, so this tool rejects before sending a command. Do not work
-        around rejection by deleting and recreating stages or using the gateway.
-        (当前受限施工阶段 API 未保护合并时的引用，工具暂不可用；拒绝时不修改模型。)
+        Requires the desktop capability construction_stage_definition=1. Without
+        it the tool rejects the request before sending a command. Respect any
+        dependency errors and keep the existing stages intact on rejection.
+        (桥通须声明完整施工阶段能力。缺少声明时不发送合并命令。)
 
         The wrapper uses the SDK merge defaults: deformation-based installation,
         self-weight in the merged stage and loading age 5 days. Use the verified
@@ -354,7 +353,7 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         means no deletion occurred; retain the references and report the reason.
         With qtmodel 2.9.5/2.9.6, construction_stage_definition=1 is also
         required; STAGE_DEFINITION_UNAVAILABLE means the SDK sent no deletion or
-        commit. qtmodel 2.9.3 and 2.9.7/2.9.8 send this independent deletion
+        commit. qtmodel 2.9.3 and 2.9.7 through 2.10.1 send this independent deletion
         directly to the API. Preserve each version's rejection without bypassing guards.
         Base is not a custom construction stage and cannot be deleted.
         (保留阶段计重引用、预警起止引用、最后/全部阶段的组合依赖均由 API 拒绝；
@@ -415,13 +414,11 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
         Writes and refreshes the model and returns a confirmation without solving.
         Read stages before and after editing when retaining an existing schedule;
         sub_steps (including []) requires SDK support AND the desktop capability
-        construction_stage_definition=1; the current restricted API cannot write
-        sub-steps. Ordinary updates currently clear existing sub-steps due to a
-        known API defect. This tool reads the target first and rejects nonempty
+        construction_stage_definition=1. Ordinary updates may clear existing
+        sub-steps on some desktops. This tool reads the target first and rejects nonempty
         sub-steps with STAGE_SUBSTEPS_UPDATE_UNAVAILABLE. Missing, ambiguous or
         invalid readback is rejected with STAGE_UPDATE_READBACK_UNAVAILABLE.
-        Neither rejection sends an update or commit. This guard does not fix
-        the desktop API or provide sub-step editing.
+        Neither rejection sends an update or commit.
         Read the full definition through call_qtmodel_api with
         mdb.get_construction_stage_definition(stage_id=...) before/after editing.
         (钝化不等于删除组；钝化结构组、钝化边界组和临时荷载组省略时按空列表下发，
@@ -445,8 +442,8 @@ def register_group_tools(mcp: MCPServer, provider: BridgeProvider):
             temp_loads: Temporary load group names (临时荷载组名称列表)
             sub_steps: Sub-step durations in days; None omits the option, [] clears
                        sub-steps only with construction_stage_definition=1.
-                       Current restricted API rejects any supplied list
-                       (子步需 SDK 及桥通完整阶段能力；当前 API 请省略)
+                       Omit on desktops without this capability
+                       (子步需 SDK 及桥通完整阶段能力，未声明时请省略)
             tendon_cancel_loss: Prestress loss when deactivating tendons; None uses
                                 the SDK/API default (钝化预应力损失，省略沿用默认值)
             constraint_cancel_type: Deactivated beam-end release method:

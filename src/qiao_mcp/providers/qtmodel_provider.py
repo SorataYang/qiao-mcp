@@ -540,8 +540,8 @@ class QtModelProvider(BridgeProvider):
         CORRECT approach:
         • One-shot bridge (一次成桥): create one stage with add_construction_stage
           and activate its structure groups with weight_stage_id=1. Stage merging
-          requires construction_stage_definition=1 and is unavailable on the
-          current restricted API. No self-weight load case is needed.
+          requires construction_stage_definition=1 on the connected desktop.
+          No self-weight load case is needed.
         • Staged construction: use set_self_weight_stage(stage_name, structure_group_name,
           weight_stage_id) to choose the stage that carries each group's self-weight
           (weight_stage_id: 0=none, 1=this stage, n=stage n).

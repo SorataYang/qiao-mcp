@@ -52,10 +52,28 @@ Qiao-MCP 是一个基于 [Model Context Protocol (MCP)](https://modelcontextprot
 覆盖支承时，省略坐标系和附加设置会保留原值。只提供 `extra_parameters` 时自动启用，
 显式 `extra_enabled=False` 则清空；这一行为也适用于支持这些选项的旧版 SDK。
 
+### 开发版适配 qtmodel 2.10.1
+
+开发版锁定 qtmodel 2.10.1，操作总数仍为 156。先用 `list_qtmodel_api` 查看已安装 SDK
+的实际签名。支持时用 `call_qtmodel_api(api_object="mdb", method="get_capabilities")`
+查看桥通声明的能力，再用 `get_model_status` 核对当前工程的操作权限。
+
+- `create_tendon_2d` 可传 `[x, z, 半径, 贴底标记]`（标记取 0 或 1），也可单独传逐点布尔列表
+  `vertical_bot_flags`。直线定位的贴底钢束需指定 `relevant_element_ids`。显式传 `[]` 清除自定义关联。
+- `get_model_data(kind="tendon_material_statistics", name="T1")` 按钢束名精确查询用量，
+  省略 `name` 时汇总全部钢束。重量沿用桥通返回的 N。用 `kind="taper_section_groups"` 查询变截面组原始定义。
+- `get_check_data` 新增 `edit_readiness`、`load_combinations` 和 `reinforceable_sections`。
+  将返回的完整截面号（如 `"8-J"` 或 `"G7-2"`）原样传给 `add_parametric_reinforcement` 的
+  `section_id`，无需另选端部。`setup_concrete_check` 默认导入内力，设 `import_forces=False` 可只建定义。
+- 网关中的节点、参数截面和钢束批量更新默认 `dry_run=True`。先核对计划，支持 `plan_id` 时保留该值，
+  再用 `dry_run=False` 写入。SDK 负责提交。回执不确定时先回读模型，切勿自动重试。
+  `mdb.update_taper_section_group` 和 `cdb.auto_generate_check_load_combinations` 默认写入，
+  预览时分别显式传 `dry_run=True` 和 `preview=True`。
+
 ### 0.7.0：MCPServer 迁移、按需发现与持久任务
 
 0.7.0 迁移到 MCP SDK 2.3.0 的 `MCPServer`，增加按需加载的操作目录和持久分析/检算任务，
-保留旧名称直接调用。锁定安装使用正式 qtmodel 2.9.8；完整总体/施工设置和活载追踪
+保留旧名称直接调用。0.7.0 发布时锁定 qtmodel 2.9.8。完整总体/施工设置和活载追踪
 仍要求桌面声明对应能力。轨道完整设置及完整配筋替换在缺少桌面契约时继续拒绝；
 HS20 载荷传递通过不代表原生求解输入导出已支持。参见[更新日志](CHANGELOG.md#070---2026-12-07)。
 
@@ -240,7 +258,7 @@ qiao-mcp/
 - [uv](https://docs.astral.sh/uv/) 包管理器
 - MCP Python SDK `>=2.3.0,<2.4`（`uv sync` 自动安装，锁定 2.3.0）。
   服务端使用 `MCPServer`，保留现有 discovery、domains、flat 目录及调用方式。
-- `qtmodel` 2.6.3 – 2.9.x，不含 2.9.0（`uv sync` 会自动安装，当前锁定 2.9.8）
+- `qtmodel>=2.6.3,!=2.9.0,<2.11`（开发版用 `uv sync --locked` 安装 2.10.1）
 - 调用建模、分析或可视化工具时，需要运行桥通软件（版本搭配见下文[兼容性对照](#兼容性对照)）
 
 桥通未启动时 MCP 服务器仍可启动。调用 `check_qiaotong_connection` 可以区分已连接与软件未启动；调用 `get_model_status` 可以查看是否已打开模型、以及当前桥通状态允许哪些操作。
@@ -385,6 +403,7 @@ Qiao-MCP 的版本号独立于 `qtmodel`：本项目可以自行迭代（修 bug
 
 | Qiao-MCP        | qtmodel       | 桥通软件                               |
 |-----------------|---------------|----------------------------------------|
+| 开发版         | 2.6.3 – 2.10.x，不含 2.9.0 | 锁定 2.10.1。新参数和查询需要桌面端支持相应接口。 |
 | 0.7.0         | 2.6.3 – 2.9.x，不含 2.9.0 | MCP SDK 2.3；默认按需发现，156 项操作及持久任务 |
 | 0.6.0         | 2.6.3 – 2.9.x，不含 2.9.0 | 后端要求相同；15 个领域入口，保留全部 153 项旧操作 |
 | 0.5.1          | 2.6.3 – 2.9.x，不含 2.9.0 | 配 2.9.x 时桥通须上报模型状态；新命令须服务端支持 |
@@ -395,8 +414,7 @@ Qiao-MCP 的版本号独立于 `qtmodel`：本项目可以自行迭代（修 bug
 
 **最低版本已知限制：** qtmodel 2.6.3 缺少 `get_load_group_names`，不能使用一键建桥工作流工具。这是既有问题；这些工作流请使用 2.6.4 或更新版本（仍排除 2.9.0）。
 依赖范围不代表所有构建均有全部新能力：缺方法或参数不兼容时，工具会在写入前明确拒绝。
-PyPI 2.9.2 与上游 2.9.2 源码树（与 PyPI wheel 不同）均通过完整离线测试；这些测试验证软件契约，
-桥通工程端验收仍待完成。
+离线测试覆盖前后两个锁定版本，并对 2.9.9 至 2.9.11 做接口专项验证。桌面端保存重开与工程结果需单独验证。
 
 两侧版本的匹配方式在 qtmodel 2.8.2 发生了变化：
 
@@ -429,8 +447,7 @@ PyPI 2.9.2 与上游 2.9.2 源码树（与 PyPI wheel 不同）均通过完整�
   可选的 `mass_x`/`mass_y`/`mass_z` 覆盖各方向；省略的方向取 `mass`，其默认值为零。
 - 移除 `mass_rm`。根据实际需要的转动惯量轴选择 `rot_x`、`rot_y` 或 `rot_z`，
   不要机械地重命名旧参数。
-- 三向不等的质量要求 SDK 支持 `mass_xyz`（目前支持的 PyPI 2.9 版本为 2.9.1 和
-  2.9.2）；旧版在写入前明确拒绝。
+- 三向不等的质量要求 SDK 和桥通均支持 `mass_xyz`。
 
 旧版曾将部分平动质量参数写入转动惯量字段。升级软件包不会修复已有模型，应回读此前
 写入的节点质量，按原定工程值核对。徐变/材料校验、小数工期及上述模型状态要求的变化
@@ -438,7 +455,7 @@ PyPI 2.9.2 与上游 2.9.2 源码树（与 PyPI wheel 不同）均通过完整�
 
 ### qtmodel 2.9 上游对齐
 
-当前参考为上游 2.9.2 源码树，虽标为 2.9.2，但与 PyPI 2.9.2 wheel 内容不同。
+本节最初参考上游 2.9.2 源码树，其内容与同版本的 PyPI wheel 有差异。
 
 - **写入安全：** 写命令的响应丢失时抛 `CommandOutcomeUnknownError`，不再自动重发。本项目将其报为"结果未知"，并提示客户端先回读模型，不要重试。
 - **客户端校验：** 许多写接口会在下发前拒绝不合法的数值。本项目的参数 schema 已对齐：徐变/收缩曲线不能为空，截面特性表只能是 26 或 29 项，各规范的徐变参数个数固定，自定义材料必须提供 `data_info`。
