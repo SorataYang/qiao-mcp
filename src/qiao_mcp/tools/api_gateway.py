@@ -181,10 +181,10 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         flange definitions/effective-width calculation ("flange", "effective_width"),
         model statistics ("statistics", "weight_table"), merge_node_groups,
         merge_frame_elements, merge_plate_elements and move_nodes_by_offsets.
-        Supporting source builds extend mdb.add_tendon_2d/update_tendon with
-        relevant_elements and expose cdb.get_report_concrete_check_snapshot.
-        Discover these signatures in the installed build; source-build features
-        cannot be inferred from the version number alone.
+        On qtmodel 2.10.1 search for preview_tendon_2d, verify_tendons,
+        update_nodes, taper_section, check_load_combinations and get_capabilities.
+        The installed signature describes the SDK. Check actual desktop support
+        with mdb.get_capabilities and model permissions with get_model_status.
         These long-tail methods remain available here; common transversal,
         international and model-check snapshots also have dedicated tools.
 
@@ -248,32 +248,52 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         are blocked here — use initialize_model / run_analysis instead. So are methods
         that act on the MCP host or the connection rather than the bridge model
         (post_python_file, ensure_running, set_url, set_version, export_api_help,
-        export_qt_helper) and prepare_model_edit, which can irreversibly delete
+        export_qt_helper, start_no_gui) and prepare_model_edit, which can irreversibly delete
         results and is reserved for the host application after explicit user approval.
+        Host-managed sessions, callbacks and transaction state stay outside this
+        gateway (prepare_headless_analysis, transform_nodes, model_transaction,
+        rollback_pending). Use update_nodes with explicit coordinates instead.
         （清空模型、求解等危险或长耗时操作已禁止经此调用，请用对应专用工具；
         作用于 MCP 主机或连接目标的方法，以及可能不可逆删除结果的
         prepare_model_edit 同样禁止。）
 
         MDB get_/query_/calc_ methods are read-only model operations, as are the
-        local helpers list_parameter_section_types, build_parameter_section_*_spec
-        and generate_curve_node_data, and resolve_node_selection. update_to_post
+        SDK search_api, describe_api, preview_tendon_2d, check_elements,
+        check_tapper_section, evaluate_taper_section, verify_* and section builders.
+        update_to_post
         requires view_model permission and does not commit model edits; entering
         postprocessing does not guarantee available results. update_to_pre still
         requires modify_model permission and cannot bypass result protection.
-        Other MDB methods, including calculate_section_property and
-        calculate_effective_width, require model-write permission.
-        Every MDB write is committed with update_model afterwards, as QiaoTong
-        requires; project/file/view management calls (save_file, close_project,
-        undo_model, update_to_pre, …) are not.
-        （MDB 写方法调用后统一以 update_model 提交；工程、文件和视图管理命令除外。）
+        Ordinary model edits including calculate_section_property and
+        calculate_effective_width require write permission and one update_model.
+        Project/file/view management, save_new_file and commit_model receive no
+        extra commit. Inspect command history before committing a pending batch.
+
+        update_nodes, apply_parameter_section_updates, patch_tendons,
+        update_tendons and transform_tendons default to dry_run=True. Inspect
+        the plan before writing with dry_run=False. Keep plan_id when supported
+        (required by transform_tendons). The SDK commits and verifies these writes.
+        Do not use commit=False or retry uncertain writes. update_taper_section_group
+        and update_tapper_section_group default to writing. Pass dry_run=True
+        explicitly for a preview. Previews never commit pending changes.
 
         CDB base-model snapshots also require model-write permission and one
         update_model commit: set_section_reinforcement,
-        remove_section_reinforcement_by_name, set_check_stirrup,
+        remove_section_reinforcement_by_name, remove_all_section_reinforcement, set_check_stirrup,
         set_element_stirrups, set_check_material, remove_check_material,
         set_check_case, remove_check_case_snapshot and
         set_steel_bar_material_convention. Legacy CDB queries/files/solvers do not
         get an MDB commit (新快照操作基础模型；既有 CSAN 操作保留原权限和提交语义).
+
+        For checking inputs, inspect cdb.get_check_edit_readiness first. Query
+        get_auto_check_load_combination_options and preview the returned template
+        with auto_generate_check_load_combinations(preview=True). The SDK default
+        writes. replace=True may remove manual combinations. A real generation,
+        set_check_load_combination_definition and set_check_combination_setting
+        each commit once. Read back with get_check_load_combinations.
+        add_concrete_check_case and update_concrete_check_case default to importing
+        forces and can replace saved check files. Use import_forces=False for
+        definition-only edits on supporting desktops. These edits commit once.
 
         New MDB management APIs are available here without additional wrapper tools.
         copy_thicknesses / remove_thicknesses accept positive integer IDs or lists,
@@ -282,20 +302,20 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         only call them when that change is intended.
         （板厚批量操作不接受区间字符串；重置会删除分析设置，整理板厚会更改编号。）
 
-        Supporting source builds accept two-dimensional vertical tendon points
-        [x, z, r, follow_bottom] in mdb.add_tendon_2d/update_tendon, with the fourth
-        value 0 or 1 (1 follows the bottom slab), plus relevant_elements as a list
-        of positive element IDs. Three-value points remain valid. Lateral points
-        still have three values; 3D points retain [x, y, z, r]. Omitting
-        relevant_elements leaves association to QiaoTong. Discover the signature
-        first; locked qtmodel 2.9.8 rejects these extensions without a write.
+        mdb.add_tendon_2d/update_tendon accept [x,z,r] on all supported builds.
+        New SDKs also accept [x,z,r,follow_bottom] (0 or 1), vertical_bot_flags
+        and relevant_element_ids. Use distinct positive beam IDs for straight
+        bottom-following tendons. [] clears the custom association. The gateway
+        maps relevant_elements to relevant_element_ids when both are supported.
+        Lateral points have three values and 3D points retain [x,y,z,r].
         update_tendon replaces the full definition, so read the existing tendon
         and preserve all desired fields. These geometry calls do not solve.
 
         cdb.get_report_concrete_check_snapshot(case_name="") requires a supporting
         SDK and desktop report_concrete_check_snapshot=1. It reads registered
         definitions and the current project's bound CSAN summaries, without an
-        UPDATE or a solve, and retains check_model permission checks. Missing
+        UPDATE or a solve, and retains check_model permission checks. Keep
+        open_if_needed=False for a read without opening a saved case. Missing
         methods or capabilities fail explicitly. Returned summaries do not prove
         current results or engineering correctness; this is not a report generator.
 
@@ -346,9 +366,11 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
 
         Current cdb.solve_concrete_check starts a background task and no longer
         accepts show_view/modal/auto_close/sync. Prefer run_concrete_check for
-        named-case import and bounded waiting. cdb.remove_section_reinforcement
-        uses sec_id/position for current CSAN data; the base-model snapshot tool
-        uses remove_section_reinforcement_by_name and commits separately.
+        named-case import and bounded waiting. On supporting builds use a complete
+        string sec_id from cdb.get_reinforceable_sections for longitudinal bars.
+        These edits verify the target and commit once. Omit position and taper
+        group selectors. Legacy integer targets retain the SDK's handling.
+        The base-model snapshot tool uses remove_section_reinforcement_by_name.
 
         Operation analysis: mdb.update_operation_stage_setting accepts
         transversal_load_cases on supporting builds. Pass the existing final_stage

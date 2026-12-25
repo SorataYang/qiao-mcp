@@ -223,3 +223,113 @@ def test_call_api_unknown_method(gateway_provider):
     with pytest.raises(ToolError) as exc:
         fns["call_qtmodel_api"](api_object="mdb", method="no_such_method")
     assert "no method" in str(exc.value)
+
+
+@pytest.mark.parametrize("method", [
+    "start_no_gui", "prepare_headless_analysis", "model_transaction", "rollback_pending", "transform_nodes",
+])
+def test_gateway_omits_process_and_python_only_methods(fake_provider, method):
+    from unittest.mock import Mock
+
+    fn = Mock()
+    setattr(fake_provider._mdb, method, fn)
+    assert fake_provider.list_api_methods("mdb", method) == []
+    with pytest.raises(ValueError, match="not callable"):
+        fake_provider.call_api("mdb", method)
+    fn.assert_not_called()
+    assert fake_provider._mdb.calls == []
+
+
+@pytest.mark.parametrize("method", [
+    "describe_api", "search_api", "list_custom_section_types", "preview_tendon_2d", "to_json",
+    "build_taper_section_group_parameter_info", "evaluate_taper_section", "resolve_stage_method",
+    "check_elements", "check_tapper_section", "verify_tendons", "verify_element_sections",
+    "verify_construction_stages",
+])
+def test_sdk_reads_never_commit_pending_changes(fake_provider, method):
+    state = ready_model_state()
+    state["model_state"]["capabilities"]["modify_model"] = False
+    fake_provider.get_model_state = lambda: state
+    fake_provider.call_api("mdb", method)
+    assert fake_provider._mdb.calls == [(method, (), {})]
+    state["model_state"]["capabilities"]["read_model"] = False
+    with pytest.raises(RuntimeError, match="read_model"):
+        fake_provider.call_api("mdb", method)
+    assert fake_provider._mdb.count(method) == 1
+
+
+@pytest.mark.parametrize("method", [
+    "update_nodes", "apply_parameter_section_updates", "patch_tendons", "update_tendons", "transform_tendons",
+])
+def test_sdk_batch_owns_preview_write_and_verification(fake_provider, method):
+    from unittest.mock import Mock
+
+    state = ready_model_state()
+    fake_provider.get_model_state = lambda: state
+    state["model_state"]["capabilities"]["modify_model"] = False
+    fn = Mock(return_value={"ok": True, "dry_run": True, "plan": {"plan_id": "id"}})
+    setattr(fake_provider._mdb, method, fn)
+    assert fake_provider.call_api("mdb", method) == fn.return_value
+    assert fake_provider.call_api("mdb", method, {"dry_run": True}) == fn.return_value
+    with pytest.raises(RuntimeError, match="modify_model"):
+        fake_provider.call_api("mdb", method, {"dry_run": False})
+    assert fn.call_count == 2
+    state["model_state"]["capabilities"]["modify_model"] = True
+    fn.return_value = {"ok": True, "dry_run": False, "verification": {"ok": True}}
+    assert fake_provider.call_api("mdb", method, {"dry_run": False}) == fn.return_value
+    fn.return_value = {"ok": False, "outcome_unknown": True, "readback": {"issue_count": 2}}
+    with pytest.raises(ToolError, match="Do not replay automatically.*issue_count"):
+        tool_fns(register_api_gateway_tools, fake_provider)["call_qtmodel_api"](
+            api_object="mdb", method=method, kwargs={"dry_run": False},
+        )
+    assert fn.call_count == 4
+    assert fake_provider._mdb.calls == []
+
+
+@pytest.mark.parametrize("method", ["update_nodes", "apply_parameter_section_updates"])
+def test_gateway_cannot_leave_a_batch_open(fake_provider, method):
+    with pytest.raises(ValueError, match="commit=False"):
+        fake_provider.call_api("mdb", method, {"dry_run": False, "commit": False})
+    assert fake_provider._mdb.calls == []
+
+
+@pytest.mark.parametrize("method", ["update_tapper_section_group", "update_taper_section_group"])
+def test_taper_group_only_commits_real_writes(fake_provider, method):
+    fake_provider.call_api("mdb", method, {"dry_run": True})
+    assert fake_provider._mdb.count("update_model") == 0
+    fake_provider.call_api("mdb", method)
+    assert fake_provider._mdb.count("update_model") == 1
+
+
+def test_capabilities_available_without_an_open_model(fake_provider):
+    fake_provider.get_model_state = lambda: {"status": "state_unknown"}
+    fake_provider.call_api("mdb", "get_capabilities")
+    assert fake_provider._mdb.calls == [("get_capabilities", (), {})]
+
+
+def test_failed_batch_preview_reports_no_write(fake_provider):
+    fake_provider._mdb.update_nodes = lambda: {"ok": False, "dry_run": True, "error": "invalid selection"}
+    with pytest.raises(RuntimeError, match="preview failed.*invalid selection") as error:
+        fake_provider.call_api("mdb", "update_nodes")
+    assert "OUTCOME UNKNOWN" not in str(error.value)
+    assert fake_provider._mdb.calls == []
+
+
+def test_check_preview_and_edits_respect_separate_permissions(fake_provider):
+    state = ready_model_state()
+    state["model_state"]["capabilities"].update(modify_model=False, modify_check_data=False)
+    fake_provider.get_model_state = lambda: state
+    method = "auto_generate_check_load_combinations"
+    fake_provider.call_api("cdb", method, {"preview": True})
+    with pytest.raises(RuntimeError, match="modify_check_data"):
+        fake_provider.call_api("cdb", method, {"preview": False})
+    with pytest.raises(RuntimeError, match="modify_check_data"):
+        fake_provider.call_api("cdb", "get_report_concrete_check_snapshot", {"open_if_needed": True})
+    with pytest.raises(RuntimeError, match="modify_model"):
+        fake_provider.call_api("cdb", "update_model")
+    state["model_state"]["capabilities"]["check_model"] = False
+    for obj, query in [("cdb", method), ("odb", "get_report_check_plots")]:
+        with pytest.raises(RuntimeError, match="check_model"):
+            fake_provider.call_api(obj, query, {"preview": True})
+    assert fake_provider._cdb.calls == [(method, (), {"preview": True})]
+    assert fake_provider._mdb.calls == fake_provider._odb.calls == []

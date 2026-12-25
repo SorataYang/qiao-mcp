@@ -344,9 +344,12 @@ class QtModelProvider(BridgeProvider):
             raise RuntimeError(f"未知的模型操作类型：{operation}")
 
         capabilities = state.get("capabilities")
-        allowed = isinstance(capabilities, dict) and capabilities.get(capability) is True
-        if allowed:
-            return
+        if isinstance(capabilities, dict) and capabilities.get(capability) is True:
+            if operation != "check_write" or "modify_check_data" not in capabilities:
+                return
+            capability = "modify_check_data"
+            if capabilities[capability] is True:
+                return
 
         raise RuntimeError(
             "桥通当前状态不允许该操作："
@@ -884,27 +887,43 @@ class QtModelProvider(BridgeProvider):
         "initial", "do_solve", "wait_solve", "prepare_model_edit",
         "post_python_file", "ensure_running", "set_url", "set_version",
         "export_api_help", "export_qt_helper",
+        # Host processes, session-bound work and callbacks have no JSON gateway
+        # lifecycle. Only the owning SDK transaction can roll back its batch.
+        "start_no_gui", "prepare_headless_analysis", "model_transaction",
+        "rollback_pending", "transform_nodes",
     }
-    # 名称不带 get_/query_/calc_ 前缀、却不改模型的 mdb 方法：前四个是纯本地计算
-    # （不连桥通），resolve_node_selection 只在桥通内解析节点条件。按读操作守卫，
-    # 调用后也不提交。未列出的方法一律按写处理（fail closed）。
+    # Reviewed MDB reads without a get_/query_/calc_ prefix.
     _API_MDB_READS = {
         "list_parameter_section_types", "build_parameter_section_copy_spec",
         "build_parameter_section_update_spec", "generate_curve_node_data",
-        "resolve_node_selection",
+        "resolve_node_selection", "list_custom_section_types", "search_api", "describe_api",
+        "to_json", "check_elements", "check_tapper_section", "evaluate_taper_section",
+        "build_taper_section_group_parameter_info", "preview_tendon_2d", "resolve_stage_method",
+        "verify_construction_stages", "verify_element_sections", "verify_tendons",
+    }
+    # These SDK operations default to preview and own the commit and readback.
+    _API_MDB_BATCHES = {
+        "update_nodes", "apply_parameter_section_updates", "patch_tendons",
+        "update_tendons", "transform_tendons",
+    }
+    _API_REINFORCEMENT_TARGETS = {
+        "add_parameter_reinforcement", "add_part_parameter_reinforcement",
+        "add_reinforcement_by_point", "update_reinforcement_by_point",
+        "remove_part_parameter_reinforcement", "remove_section_reinforcement",
     }
     # 桥通把每条 mdb 写命令放进当前复合命令，由 update_model 作为一条可撤销命令提交
     # （2.9 的 delete_model_object 等明确要求调用方提交）。以下工程/文件/视图管理
     # 命令不进复合命令，调用后不追加提交——close_project 之后更是无模型可提交。
     _API_NO_COMMIT = {
         "update_model", "undo_model", "redo_model", "update_to_pre", "update_to_post",
-        "save_file", "open_file", "close_project", "export_file",
+        "save_file", "save_new_file", "open_file", "close_project", "export_file", "commit_model",
     }
     # These CDB methods edit base-model snapshots, unlike legacy CSAN operations.
     # Keep the list explicit: CDB queries, files and solvers must not commit MDB.
     _API_CDB_MODEL_WRITES = frozenset({
         "set_steel_bar_material_convention", "set_section_reinforcement",
-        "remove_section_reinforcement_by_name", "set_check_stirrup", "set_element_stirrups",
+        "remove_section_reinforcement_by_name", "remove_all_section_reinforcement",
+        "set_check_stirrup", "set_element_stirrups",
         "set_check_material", "remove_check_material", "set_check_case", "remove_check_case_snapshot",
     })
 
@@ -1131,6 +1150,93 @@ class QtModelProvider(BridgeProvider):
             out.append({"method": name, "signature": sig})
         return out
 
+    @classmethod
+    def _gateway_dispatch(cls, api_object: str, method: str, kwargs: dict) -> tuple[str, bool]:
+        """Return the required operation and whether MCP must send UPDATE."""
+        if api_object == "mdb":
+            if method == "get_capabilities":
+                return "connection", False
+            if method == "update_to_post":
+                return "view", False
+            if method.startswith(("get_", "query_", "calc_")) or method in cls._API_MDB_READS:
+                return "model_read", False
+            if method in cls._API_MDB_BATCHES:
+                preview = kwargs.get("dry_run", True)
+                if preview is False and kwargs.get("commit") is False:
+                    raise ValueError("commit=False requires a caller-owned SDK transaction outside the gateway")
+                return ("model_read" if preview is True else "model_write"), False
+            if method in {"update_taper_section_group", "update_tapper_section_group"} and kwargs.get("dry_run") is True:
+                return "model_read", False
+            return "model_write", method not in cls._API_NO_COMMIT
+        if api_object == "cdb":
+            if method in cls._API_CDB_MODEL_WRITES:
+                return "model_write", True
+            if method == "update_model":
+                return "model_write", False
+            if method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups",
+                          "get_section_reinforcement_snapshots"}:
+                return "model_read", False
+            if method.startswith(("solve", "run", "do_")):
+                return "check_run", False
+            if method == "get_report_concrete_check_snapshot" and kwargs.get("open_if_needed") is True:
+                return "check_write", False
+            if method.startswith("get_"):
+                return "check_read", False
+            if method == "auto_generate_check_load_combinations":
+                return ("check_read", False) if kwargs.get("preview") is True else ("check_write", True)
+            if method in cls._API_REINFORCEMENT_TARGETS and isinstance(kwargs.get("sec_id"), str):
+                return "check_write", True
+            # Adding with force import commits inside the desktop. Definition-only
+            # additions, case updates and native combinations enqueue commands.
+            commit = method in {
+                "set_check_load_combination_definition", "set_check_combination_setting",
+                "update_concrete_check_case",
+            } or (method == "add_concrete_check_case" and kwargs.get("import_forces") is False)
+            return "check_write", commit
+        if method == "get_report_check_plots":
+            return "check_read", False
+        if method.startswith(("set_", "save_", "plot_", "change_", "display_", "reset_")):
+            return "view", False
+        if any(
+            token in method
+            for token in (
+                "result", "force", "stress", "reaction", "displacement",
+                "modal", "eigen", "period", "vibration", "buckling", "concurrent",
+            )
+        ):
+            return "result_read", False
+        return "model_read", False
+
+    def _check_batch_target(self) -> None:
+        """The SDK creates its own instance scope when starting a batch."""
+        bound = self._bound_model_instance.get()
+        if bound is None:
+            return
+        snapshot = self._mdb.get_model_state()
+        state = snapshot.get("model_state") if isinstance(snapshot, dict) else None
+        if not isinstance(state, dict) or state.get("model_instance_id") != bound:
+            raise RuntimeError("MODEL_INSTANCE_MISMATCH: 批量操作目标已变化或无法确认，未发出写入。")
+        revision = self.get_result_observation()["observed_model_revision"]
+        if revision is not None and revision != state.get("model_revision"):
+            raise RuntimeError("MODEL_REVISION_MISMATCH: 模型已变化，请重新预览批量操作。")
+        if (state.get("capabilities") or {}).get("modify_model") is not True:
+            raise RuntimeError("批量写入前模型已不可编辑，缺少 modify_model 权限。")
+
+    @staticmethod
+    def _check_batch_result(method: str, result: Any, preview: bool) -> None:
+        """Some SDK methods report a failed verification or lost reply as data."""
+        unknown = isinstance(result, dict) and result.get("outcome_unknown")
+        if isinstance(result, dict) and result.get("ok") is True and not unknown:
+            return
+        details = json.dumps(result, ensure_ascii=False, default=str)
+        if preview:
+            raise RuntimeError(f"{method} preview failed (预检未通过，未写入). {details}")
+        prefix = "OUTCOME UNKNOWN: " if unknown else ""
+        raise RuntimeError(
+            f"{prefix}{method} did not confirm success. Inspect the result and model before retrying. "
+            f"Do not replay automatically. {details}"
+        )
+
     def call_api(self, api_object: str, method: str, kwargs: dict | None = None) -> Any:
         """Call a whitelisted qtmodel API method after validating the signature."""
         import inspect
@@ -1148,41 +1254,14 @@ class QtModelProvider(BridgeProvider):
                 f"{api_object} has no method '{method}' "
                 f"(方法不存在，可用 list 模式按关键字检索)"
             )
-
-        if api_object == "mdb":
-            if method == "update_to_post":
-                operation = "view"
-            elif method.startswith(("get_", "query_", "calc_")) or method in self._API_MDB_READS:
-                operation = "model_read"
-            else:
-                operation = "model_write"
-        elif api_object == "cdb":
-            if method in self._API_CDB_MODEL_WRITES:
-                operation = "model_write"
-            elif method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups", "get_section_reinforcement_snapshots"}:
-                operation = "model_read"
-            else:
-                operation = "check_run" if method.startswith(("solve", "run", "do_")) else "check_write"
-        elif method.startswith(("set_", "save_", "plot_", "change_", "display_", "reset_")):
-            operation = "view"
-        elif any(
-            token in method
-            for token in (
-                "result", "force", "stress", "reaction", "displacement",
-                "modal", "eigen", "period", "vibration", "buckling",
-                "concurrent",
-            )
-        ):
-            operation = "result_read"
-        else:
-            operation = "model_read"
+        kwargs = kwargs or {}
+        operation, commit = self._gateway_dispatch(api_object, method, kwargs)
         with self.operation_context(
             operation, guard_revision=api_object == "mdb" and method == "undo_model",
             # These SDK routes send a bare path; their desktop payload contract
             # cannot carry model identifiers. Preserve their existing state gate.
             bind_model=not (api_object == "mdb" and method in {"open_file", "save_file", "import_file"}),
         ):
-            kwargs = kwargs or {}
             sig = inspect.signature(fn)
             try:
                 sig.bind(**kwargs)
@@ -1192,13 +1271,15 @@ class QtModelProvider(BridgeProvider):
                 ) from e
             if api_object == "mdb":
                 self._guard_stage_options(method, kwargs)
-            if (
-                api_object == "mdb"
-                and operation == "model_write"
-                and method not in self._API_NO_COMMIT
-            ) or (api_object == "cdb" and method in self._API_CDB_MODEL_WRITES):
+                if method in self._API_MDB_BATCHES and operation == "model_write":
+                    self._check_batch_target()
+            if commit:
                 return self._execute_model_command(fn, method, kwargs)
-            return self._parse(fn(**kwargs))
+            result = self._parse(fn(**kwargs))
+            self._validate_query_response(method, result)
+            if api_object == "mdb" and (method in self._API_MDB_BATCHES or method == "commit_model"):
+                self._check_batch_result(method, result, preview=operation == "model_read")
+            return result
 
     # ── Model Information ──────────────────────────────────────────────
 
@@ -1324,6 +1405,27 @@ class QtModelProvider(BridgeProvider):
                 "(未返回有效查询页，请检查桥通是否支持该接口；不会回退到全量查询)"
             )
         return result
+
+    @staticmethod
+    def _validate_query_response(method: str, data: Any) -> None:
+        """Keep a missing desktop route or malformed response distinct from an empty list."""
+        if method == "get_check_edit_readiness":
+            valid = isinstance(data, dict) and all(
+                type(data.get(key)) is bool for key in ("ready", "can_import_forces")
+            )
+        elif method == "get_tendon_material_statistics":
+            valid = (isinstance(data, dict) and isinstance(data.get("units"), dict)
+                     and isinstance(data.get("summary"), dict) and "total_weight" in data["summary"])
+        elif method in {"get_taper_section_groups", "get_tapper_section_groups",
+                       "get_check_load_combinations", "get_reinforceable_sections"}:
+            valid = isinstance(data, list) and all(isinstance(row, dict) for row in data)
+            if valid and method == "get_reinforceable_sections":
+                valid = all(isinstance(row.get("section_id_name"), str) and row["section_id_name"].strip()
+                            for row in data)
+        else:
+            return
+        if not valid:
+            raise RuntimeError(f"{method} returned an invalid response (桥通未返回有效数据，请核对接口支持情况)")
 
     def get_model_catalog_data(self, kind: str, **options: Any) -> Any:
         """Read native summaries/details while retaining backend-owned fields."""

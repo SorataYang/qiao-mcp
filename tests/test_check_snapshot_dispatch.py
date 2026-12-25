@@ -11,7 +11,8 @@ from qiao_mcp.tools.envelope import ToolError, _operation_for
 
 METHODS = [
     "set_steel_bar_material_convention", "set_section_reinforcement",
-    "remove_section_reinforcement_by_name", "set_check_stirrup", "set_element_stirrups",
+    "remove_section_reinforcement_by_name", "remove_all_section_reinforcement",
+    "set_check_stirrup", "set_element_stirrups",
     "set_check_material", "remove_check_material", "set_check_case", "remove_check_case_snapshot",
 ]
 
