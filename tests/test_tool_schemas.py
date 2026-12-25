@@ -69,6 +69,11 @@ def test_schema_exposes_ranges_enums_lengths_and_workflow_fields(catalog):
     assert "materials" in query["kind"]["enum"]
     assert "tendon_material_statistics" in query["kind"]["enum"]
     assert "taper_section_groups" in query["kind"]["enum"]
+    check = tools["get_check_data"].input_schema["properties"]
+    assert {"edit_readiness", "load_combinations", "reinforceable_sections"} <= set(check["kind"]["enum"])
+    assert tools["setup_concrete_check"].input_schema["properties"]["import_forces"]["default"] is True
+    section = tools["add_parametric_reinforcement"].input_schema["properties"]["section_id"]
+    assert {variant["type"] for variant in section["anyOf"]} == {"integer", "string"}
     assert (query["limit"]["minimum"], query["limit"]["maximum"]) == (1, 500)
     assert query["offset"]["minimum"] == 0
     release = tools["add_beam_constraint"].input_schema["properties"]["release_i"]["anyOf"]

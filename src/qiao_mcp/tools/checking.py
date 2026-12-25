@@ -4,14 +4,15 @@ MCP Tools for structural concrete checking and reinforcement design.
 """
 
 import json
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from mcp.server.mcpserver import Context, MCPServer
-from pydantic import TypeAdapter
+from pydantic import StrictBool, TypeAdapter
 
 from qiao_mcp.execution import wait_for_operation
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.results import data_result
+from qiao_mcp.tools.check_schemas import SectionReinforcementId, SnapshotId
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
 from qiao_mcp.tools.schemas import (
     CheckDataKind,
@@ -62,6 +63,7 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
         standard: int = 1,
         structure_type: Literal[1, 2, 3, 4] = 3,
         group_name: str = "默认结构组",
+        import_forces: StrictBool = True,
     ) -> str:
         """
         Create a concrete structural check case (创建混凝土检算工况).
@@ -71,7 +73,10 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
         the design code and structure_type the concrete/prestress category.
         This is case setup, not load creation or the checking solve.
 
-        Verify nonempty group membership and solved structural data first.
+        Verify nonempty group membership. The default imports solved structural
+        forces. Use get_check_data(kind="edit_readiness") on supporting desktops
+        to check ready and can_import_forces separately. Set import_forces=False
+        to create only the definition and import forces later.
         Some desktops require a solved construction stage even when operating
         results exist. A setup error can leave a project case definition behind;
         inspect it before retrying instead of assuming the write was rolled back.
@@ -84,7 +89,6 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
         manage_check_case_definition handles complete stored case snapshots;
         configure_check_analysis changes the current checking settings.
 
-        The SDK refreshes preprocessing data before creating the definition.
         Returns a summary of the chosen name, code, category and group; it does
         not certify compliance or return results. Duplicate names and missing
         references are validated by the bridge. (先有模型与结构组，再建检算工况；定义完成后另行检算。)
@@ -96,6 +100,8 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
             structure_type: Structural category (结构类型):
                 1=钢筋混凝土 (RC), 2=B类预应力构件, 3=A类预应力构件, 4=全预应力构件
             group_name: Structure group name to check (检算的结构组名)
+            import_forces: Import existing forces by default. False requires desktop
+                concrete_check_case_definition=1 (仅建定义时设为 false，稍后再导入内力).
         """
         try:
             provider.add_concrete_check_case(
@@ -103,6 +109,7 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
                 standard=standard,
                 structure_type=structure_type,
                 group_name=group_name,
+                import_forces=import_forces,
             )
             std_names = {1: "JTG 3362-2018(公路)", 2: "TB 10092-2017(铁路)"}
             struct_names = {1: "钢筋混凝土", 2: "B类预应力", 3: "A类预应力", 4: "全预应力"}
@@ -112,6 +119,7 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
                 f"{struct_names.get(structure_type, structure_type)}, "
                 f"group='{group_name}' "
                 f"(混凝土检算工况 '{name}' 创建成功)"
+                + ("" if import_forces else " Definition only (仅建定义，未导入内力).")
             )
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
@@ -263,7 +271,7 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
 
     @mcp.tool()
     def add_parametric_reinforcement(
-        section_id: int,
+        section_id: SnapshotId | SectionReinforcementId,
         position: Literal[0, 1] = 0,
         has_outer: bool = True,
         has_inner: bool = True,
@@ -294,8 +302,11 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
         (既有配筋会覆盖；本工具使用间距模式，所有长度均用米，空行表不能当作保留原值。)
 
         Args:
-            section_id: Section ID (截面ID)
-            position: Section end (截面位置): 0=I端 (start), 1=J端 (end)
+            section_id: Integer section ID or exact section_id_name from
+                get_check_data(kind="reinforceable_sections"), e.g. "8-J" or "G7-2".
+                String targets are verified and committed once (完整截面号原样传入).
+            position: With an integer ID, 0=I端 (start), 1=J端 (end).
+                Omit this selector for a complete string ID (完整截面号不另选端部).
             has_outer: Has outer reinforcement (是否有外部钢筋)
             has_inner: Has inner reinforcement (是否有内部钢筋)
             outer_rebar_info: Outer rebar list (外部钢筋信息):
@@ -315,11 +326,8 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
             if inner_rebar_info:
                 kwargs["inner_info"] = [tuple(r) for r in inner_rebar_info]
             provider.add_parameter_reinforcement(**kwargs)
-            return (
-                f"Parametric reinforcement added to section {section_id} "
-                f"({'I端' if position == 0 else 'J端'}) "
-                f"(参数化配筋添加成功)"
-            )
+            end = "" if isinstance(section_id, str) else (" (I端)" if position == 0 else " (J端)")
+            return f"Parametric reinforcement added to section {section_id}{end} (参数化配筋添加成功)"
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
         except Exception as e:
@@ -462,8 +470,9 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
         """
         Query concrete-check data by kind (按类型查询混凝土检算数据).
 
-        Read-only. Requires a check case to be open/imported first.
-        只读工具；需先创建或打开检算工况。列表结果分页返回。
+        Read-only. Model queries for edit readiness, combinations and available
+        sections need the corresponding SDK and desktop routes. CSAN queries
+        require an open/imported case. 列表结果分页返回，查询不会打开或导入工况。
 
         Case information identifies the model's check definition; reinforcement,
         stirrup, vertical-prestress and result queries read the imported CSAN
@@ -473,6 +482,10 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
 
         Args:
             kind: What to query (查询类型):
+                ── 模型检算输入 Model check inputs ──
+                "edit_readiness" (检算编辑条件，ready 和 can_import_forces 分开判断),
+                "load_combinations" (检算荷载组合原生定义及系数),
+                "reinforceable_sections" (可配筋截面，保留 8-J、G7-2 等完整 section_id_name)
                 ── 结果 Results ──
                 "stress" (应力信息, 可选 stress_type/name),
                 "solve_status" (检算求解状态)
@@ -508,6 +521,8 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
             limit: Max items per page, default 100, max 500 (单页条数上限)
             offset: Pagination offset (分页偏移)
         """
+        if kind not in get_args(CheckDataKind):
+            raise ToolInputError(f"Unknown check data kind '{kind}' (未知查询类型，请查阅工具说明)")
         try:
             data = provider.get_check_data(
                 kind,
@@ -517,15 +532,16 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
                 name=name,
             )
             if data is None or data == [] or data == {}:
-                return (
-                    data_result(provider, "get_check_data", data, f"No data for kind='{kind}' (无数据). "
-                    f"Check case may not be open or analysis not run.", selectors={"kind": kind, "element_id": element_id, "stress_type": stress_type, "combine_type": combine_type, "name": name}, limit=limit, offset=offset)
-                )
-            return data_result(provider, "get_check_data", data, f"{kind}:\n{_paginate(data, limit, offset)}", selectors={"kind": kind, "element_id": element_id, "stress_type": stress_type, "combine_type": combine_type, "name": name}, limit=limit, offset=offset)
-        except ValueError as e:
-            raise ToolInputError(
-                f"{e}. See tool description for valid kinds (未知查询类型，请查阅工具说明)"
-            ) from e
+                message = f"No data for kind='{kind}' (无数据)."
+                if kind not in {"load_combinations", "reinforceable_sections"}:
+                    message += " Check case may not be open or analysis not run."
+            else:
+                message = f"{kind}:\n{_paginate(data, limit, offset)}"
+            return data_result(
+                provider, "get_check_data", data, message, limit=limit, offset=offset,
+                selectors={"kind": kind, "element_id": element_id, "stress_type": stress_type,
+                           "combine_type": combine_type, "name": name},
+            )
         except ToolError:
             raise  # 保留 ToolError/ToolInputError 的原始类型与消息
         except Exception as e:

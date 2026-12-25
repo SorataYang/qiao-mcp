@@ -87,6 +87,7 @@ SpecialResultKind = Literal[
     "elastic_link_force", "constraint_equation_force", "cable_element_length",
 ]
 CheckDataKind = Literal[
+    "edit_readiness", "load_combinations", "reinforceable_sections",
     "stress", "solve_status", "case", "basic_info", "materials", "load_table",
     "section_property", "element_table", "reinforcement", "stirrups", "shear_stirrup",
     "torsion_stirrup", "vertical_prestress", "tendon_section", "normal_section_bearing_setting",

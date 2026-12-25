@@ -1275,6 +1275,8 @@ class QtModelProvider(BridgeProvider):
                     kwargs = self._planar_tendon_arguments(sig.parameters, kwargs)
                 if method in self._API_MDB_BATCHES and operation == "model_write":
                     self._check_batch_target()
+            elif api_object == "cdb" and method in self._API_REINFORCEMENT_TARGETS and commit:
+                self._check_reinforcement_target(kwargs)
             if commit:
                 return self._execute_model_command(fn, method, kwargs)
             result = self._parse(fn(**kwargs))
@@ -3129,14 +3131,31 @@ class QtModelProvider(BridgeProvider):
         )
 
     def add_concrete_check_case(
-        self, name: str, standard: int, structure_type: int, group_name: str
+        self, name: str, standard: int, structure_type: int, group_name: str, *, import_forces: bool = True,
     ) -> None:
         self._require_available()
-        self._cdb.add_concrete_check_case(name=name, standard=standard, structure_type=structure_type, group_name=group_name)
+        args = dict(name=name, standard=standard, structure_type=structure_type, group_name=group_name)
+        if import_forces:
+            # Older releases lack the option and perform their own refresh.
+            self._cdb.add_concrete_check_case(**args)
+        else:
+            self.call_api("cdb", "add_concrete_check_case", {**args, "import_forces": False})
 
-    def add_parameter_reinforcement(self, sec_id: int, **kwargs) -> None:
+    def _check_reinforcement_target(self, kwargs: dict) -> None:
+        """Do not let an old desktop reinterpret a full section identifier as a number."""
+        if (kwargs.get("position", 0) != 0 or kwargs.get("tapper_sec_group")
+                or kwargs.get("tapper_interpolation_id", -1) != -1 or kwargs.get("tapper_group_name")):
+            raise ValueError("A complete sec_id cannot be combined with position or taper group selectors")
+        sections = self.get_check_data("reinforceable_sections")
+        if sum(row["section_id_name"] == kwargs["sec_id"] for row in sections) != 1:
+            raise ValueError("Select one exact section_id_name from get_check_data(kind='reinforceable_sections')")
+
+    def add_parameter_reinforcement(self, sec_id: int | str, **kwargs) -> None:
         self._require_available()
-        self._cdb.add_parameter_reinforcement(sec_id=sec_id, **kwargs)
+        if isinstance(sec_id, str):
+            self.call_api("cdb", "add_parameter_reinforcement", {"sec_id": sec_id, **kwargs})
+        else:
+            self._cdb.add_parameter_reinforcement(sec_id=sec_id, **kwargs)
 
     def add_check_stirrup(
         self,
@@ -3204,6 +3223,9 @@ class QtModelProvider(BridgeProvider):
     # 查询：全部为读操作，直接透传 qtmodel 返回值
     _CHECK_QUERY_METHODS = {
         "case": "get_concrete_check_case",
+        "edit_readiness": "get_check_edit_readiness",
+        "load_combinations": "get_check_load_combinations",
+        "reinforceable_sections": "get_reinforceable_sections",
         "basic_info": "get_check_case_basic_info",
         "materials": "get_check_case_material_infos",
         "vertical_prestress": "get_check_case_vertical_prestress_info",
@@ -3226,11 +3248,14 @@ class QtModelProvider(BridgeProvider):
         """按 kind 读取检算数据；kind 到 qtmodel 方法的映射见 _CHECK_QUERY_METHODS。"""
         self._require_available()
         if kind in self._CHECK_QUERY_METHODS:
-            method = getattr(self._cdb, self._CHECK_QUERY_METHODS[kind])
             # Only the case getter accepts a name. The other mapped getters
             # have no model selector parameters; tool defaults are not SDK args.
             params = {"name": kwargs.get("name", "")} if kind == "case" else {}
-            return self._parse(method(**params))
+            name = self._CHECK_QUERY_METHODS[kind]
+            method = self._validated_method("cdb", name, params)
+            result = self._parse(method(**params))
+            self._validate_query_response(name, result)
+            return result
         # 需要参数的查询单独分派
         if kind == "stress":
             return self._parse(self._cdb.get_concrete_check_stress_info(

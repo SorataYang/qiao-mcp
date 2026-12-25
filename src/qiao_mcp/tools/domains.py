@@ -407,12 +407,14 @@ TOOL_DOMAINS = (
         snapshots and current concrete-checking context (管理模型检算定义及当前检算窗口).
 
         Model snapshot operations manage check materials/cases, reinforcement and
-        stirrups using complete native definitions. setup_concrete_check imports
-        an existing concrete case; check-context operations configure combinations,
+        stirrups using complete native definitions. setup_concrete_check creates
+        a case and imports forces by default. Use import_forces=False for a
+        definition only. Check-context operations configure combinations,
         reinforcement, stirrups and analysis options, and manage_check_case_file
         opens/saves separate check files. run_concrete_check imports the named
-        case and executes verification. get_check_data reads context definitions,
-        settings or computed checking results. Use edit_properties for structural
+        case and executes verification. get_check_data reads edit readiness,
+        combinations, reinforceable sections, settings or computed checking results.
+        Use edit_properties for structural
         materials/sections and analyze_model for the structural solve.
 
         request.operation selects the namespace, units and replacement behavior.
