@@ -69,6 +69,11 @@ Qiao-MCP 是一个基于 [Model Context Protocol (MCP)](https://modelcontextprot
   再用 `dry_run=False` 写入。SDK 负责提交。回执不确定时先回读模型，切勿自动重试。
   `mdb.update_taper_section_group` 和 `cdb.auto_generate_check_load_combinations` 默认写入，
   预览时分别显式传 `dry_run=True` 和 `preview=True`。
+- 支持通过环境变量 `QIAOTONG_HEADLESS=1`（可选 `QIAOTONG_HEADLESS_EXE`、
+  `QIAOTONG_HEADLESS_PORT`、`QIAOTONG_HEADLESS_TIMEOUT`、`QIAOTONG_HEADLESS_LOG_DIR`、
+  `QIAOTONG_HEADLESS_SHOW_CONSOLE`、`QIAOTONG_HEADLESS_REUSABLE`）或命令行参数
+  `qiao-mcp --headless [--headless-exe ...]` 启用无界面桥通模式：首次访问后端时
+  惰性启动，统一路由至专属单线程执行，MCP 进程退出时自动回收子进程。
 
 ### 0.7.0：MCPServer 迁移、按需发现与持久任务
 

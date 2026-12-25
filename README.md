@@ -93,6 +93,13 @@ builds. Use `get_model_status` to check permissions in the current project.
   readback before any retry. For `mdb.update_taper_section_group` specify
   `dry_run=True` and for `cdb.auto_generate_check_load_combinations` specify
   `preview=True` explicitly. Both of these methods default to writing.
+- Headless QiaoTong mode can be enabled via `QIAOTONG_HEADLESS=1` (with
+  optional `QIAOTONG_HEADLESS_EXE`, `QIAOTONG_HEADLESS_PORT`,
+  `QIAOTONG_HEADLESS_TIMEOUT`, `QIAOTONG_HEADLESS_LOG_DIR`,
+  `QIAOTONG_HEADLESS_SHOW_CONSOLE`, `QIAOTONG_HEADLESS_REUSABLE`) or
+  `qiao-mcp --headless [--headless-exe ...]`. Startup is lazy on first backend
+  access, bound to a dedicated single worker thread, and closed automatically
+  when the MCP server exits.
 
 ### 0.7.0: MCPServer migration, discovery and durable jobs
 

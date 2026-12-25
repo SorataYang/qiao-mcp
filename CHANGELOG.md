@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Query check edit readiness, load combinations and reinforceable sections.
   Accept full section IDs in parametric reinforcement and allow definition-only
   case creation with `import_forces=False` on supporting desktops.
+- Support environment- and CLI-driven headless QiaoTong mode
+  (`QIAOTONG_HEADLESS=1` / `qiao-mcp --headless`) with lazy startup on a
+  dedicated single worker thread, safe shutdown on server exit, and session
+  routing for sync tools, async solves, durable jobs and MCP resources.
 
 ### Changed
 
