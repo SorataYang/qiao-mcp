@@ -135,9 +135,8 @@ class QtModelProvider(BridgeProvider):
         注意各版本可返回的状态并不相同：
         - 2.6/2.7：connected / version_mismatch（桥通 API 版本与 qtmodel 不精确
           相符）/ software_not_running。
-        - 2.8.2 起：**version_mismatch 已被移除**，探测到桥通即返回
-          connected 且 compatible 恒为 True，只余 connected /
-          software_not_running 两态。跨版本混用不再被拦下。
+        - 2.8.2 起移除精确版本握手。新版还会区分已发现端口但响应超时的
+          server_busy，以及已连接但暂时不能读取模型状态的 ui_busy。
 
         故调用方不可假定 version_mismatch 仍会出现；判定可用性请用
         is_available() 的 connected + compatible 组合，它对两代行为都成立。
@@ -271,6 +270,11 @@ class QtModelProvider(BridgeProvider):
                 "action": "请安装支持该 API 的 qtmodel；不要据此尝试修改模型。",
             }
         connection = self.get_connection_status()
+        server = connection.get("server") or {}
+        if connection.get("status") == "server_busy" or server.get("ui_busy") is True:
+            return {"status": "server_busy" if not connection.get("connected") else "ui_busy",
+                    "connection": connection, "message": connection.get("message"),
+                    "action": connection.get("action")}
         if connection.get("status") == "probe_failed":
             return {"status": "probe_failed", "connection": connection,
                     "message": "连接探测失败，编辑就绪状态未知。"}

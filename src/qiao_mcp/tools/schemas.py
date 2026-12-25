@@ -249,7 +249,7 @@ class DataResult(MessageResult):
 
 
 class ConnectionResult(MessageResult):
-    connection_status: str = Field(description="Backend connection state, for example connected or software_not_running.")
+    connection_status: str = Field(description="Backend connection state, for example connected, server_busy or software_not_running.")
     connected: bool = Field(description="Whether the bridge endpoint was reached.")
     compatible: bool | None = Field(description="Version compatibility reported by the backend, or null if unknown.")
     client: dict[str, Any] = Field(description="Client package version and endpoint diagnostics.")

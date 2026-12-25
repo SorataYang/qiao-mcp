@@ -135,6 +135,26 @@ def test_tool_distinguishes_not_running_from_mismatch(provider, patch_status):
     assert "version_mismatch" not in text
 
 
+def test_busy_desktop_keeps_native_action_without_host_hint(provider, patch_status):
+    patch_status({**NOT_RUNNING, "status": "server_busy", "message": "桥通未及时响应",
+                  "client": {"configured_url": "http://127.0.0.1:45125/pythonForQt/"},
+                  "action": "请检查弹窗"})
+    result = _check(provider)()
+    assert result["connection_status"] == "server_busy"
+    assert result["action"] == "请检查弹窗"
+    assert "Invalid Hostname" not in result["message"]
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_edit_probe_does_not_queue_behind_a_busy_desktop(provider, patch_status, connected):
+    patch_status({"status": "connected" if connected else "server_busy", "connected": connected,
+                  "server": {"ui_busy": True} if connected else None, "action": "请检查弹窗"})
+    result = provider.get_model_edit_readiness()
+    assert result["status"] == ("ui_busy" if connected else "server_busy")
+    assert result["action"] == "请检查弹窗"
+    assert provider._mdb.calls == []
+
+
 def test_tool_hints_localhost_when_configured_with_bare_ip(provider, patch_status):
     """配置用了 127.0.0.1 且未连上时，必须提示改用 localhost。
 

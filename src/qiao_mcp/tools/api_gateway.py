@@ -38,6 +38,8 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
           to check whether the current model permits the intended operation.
         - software_not_running (软件未启动): start QiaoTong and wait for the
           main window, then retry. （启动桥通并等待主界面加载）
+        - server_busy or server.ui_busy (桥通忙): wait for the existing desktop
+          to respond and check for a modal dialog. Do not start a second instance.
         - version_mismatch (版本不匹配): only with qtmodel 2.6/2.7, which pinned
           an exact QiaoTong API version — the user must upgrade QiaoTong (or
           install a matching qtmodel). qtmodel 2.8.2 removed that handshake, so
@@ -96,7 +98,7 @@ def register_api_gateway_tools(mcp: MCPServer, provider: BridgeProvider) -> None
         # 未连上且配置里用了裸 IP：Windows HTTP.sys 会以 400 Invalid Hostname
         # 拒绝 127.0.0.1 的 Host 头，端口通也连不上，必须改用 localhost。
         # 实测于 SSH 端口转发访问远端桥通的场景。
-        if not status.get("connected"):
+        if not status.get("connected") and status.get("status") != "server_busy":
             configured = str(client.get("configured_url") or "")
             active = str(client.get("active_url") or "")
             if "127.0.0.1" in configured or "127.0.0.1" in active:
