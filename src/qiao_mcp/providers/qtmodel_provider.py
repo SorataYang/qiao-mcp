@@ -1271,6 +1271,8 @@ class QtModelProvider(BridgeProvider):
                 ) from e
             if api_object == "mdb":
                 self._guard_stage_options(method, kwargs)
+                if method in {"add_tendon_2d", "update_tendon"}:
+                    kwargs = self._planar_tendon_arguments(sig.parameters, kwargs)
                 if method in self._API_MDB_BATCHES and operation == "model_write":
                     self._check_batch_target()
             if commit:
@@ -1437,12 +1439,15 @@ class QtModelProvider(BridgeProvider):
             "load_combination_summaries": "get_load_combination_summaries",
             "load_combination_detail": "get_load_combination_detail",
             "construction_stage_summaries": "get_construction_stage_summaries",
+            "tendon_material_statistics": "get_tendon_material_statistics",
+            "taper_section_groups": "get_tapper_section_groups",
             "element_section": "get_element_section", "spans": "get_span_data",
         }
         if kind not in methods:
             raise ValueError(f"Unknown model catalog kind: {kind}")
         self._require_available()
         result = self._query_model(methods[kind], **options)
+        self._validate_query_response(methods[kind], result)
         if result is None or isinstance(result, str):
             raise RuntimeError(f"{methods[kind]} returned no valid model data (未返回有效模型数据)")
         return result
@@ -2331,14 +2336,40 @@ class QtModelProvider(BridgeProvider):
         self._mdb.add_tendon_property(name=name, tendon_type=tendon_type, **kwargs)
         self.update_model()
 
+    @staticmethod
+    def _planar_tendon_arguments(parameters: Mapping, kwargs: dict) -> dict:
+        """Preserve an explicit empty selection and use the desktop's canonical field."""
+        for key in ("relevant_element_ids", "relevant_elements"):
+            ids = kwargs.get(key)
+            if ids is not None and (
+                not isinstance(ids, (list, tuple))
+                or any(type(i) is not int or not 1 <= i <= 2_147_483_647 for i in ids)
+                or len(set(ids)) != len(ids)
+            ):
+                raise ValueError(f"{key} requires distinct positive integer element IDs")
+        # Some desktop builds only read relevant_element_ids, even when the
+        # installed SDK also accepts the older relevant_elements spelling.
+        alias = kwargs.get("relevant_elements")
+        if alias is not None and "relevant_element_ids" in parameters:
+            ids = kwargs.get("relevant_element_ids")
+            if ids is not None and list(ids) != list(alias):
+                raise ValueError("relevant_element_ids conflicts with relevant_elements")
+            kwargs = dict(kwargs)
+            kwargs["relevant_element_ids"] = kwargs.pop("relevant_elements")
+        return kwargs
+
     def add_tendon_2d(self, name: str, property_name: str, **kwargs) -> None:
+        import inspect
+
         self._require_available()
         # The SDK documents +X as the straight-positioning default but sends
         # null, which QiaoTong 26.1.116.1015 dereferences during creation.
         if kwargs.get("position_type", 1) == 1 and kwargs.get("tendon_direction") is None:
             kwargs["tendon_direction"] = (1.0, 0.0, 0.0)
-        self._mdb.add_tendon_2d(name=name, property_name=property_name, **kwargs)
-        self.update_model()
+        kwargs.update(name=name, property_name=property_name)
+        fn = self._validated_method("mdb", "add_tendon_2d", kwargs)
+        kwargs = self._planar_tendon_arguments(inspect.signature(fn).parameters, kwargs)
+        self._execute_model_command(fn, "add_tendon_2d", kwargs)
 
     def add_tendon_3d(self, name: str, **kwargs) -> None:
         self._require_available()
