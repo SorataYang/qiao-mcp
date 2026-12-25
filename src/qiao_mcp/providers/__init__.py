@@ -68,6 +68,15 @@ class BridgeProvider(ABC):
         """
         return None
 
+    @property
+    def is_headless(self) -> bool:
+        """Whether this provider manages a headless backend session."""
+        return False
+
+    def close(self) -> None:
+        """Release any backend resources owned by this provider."""
+        return None
+
     @abstractmethod
     def get_software_name(self) -> str:
         """Human-readable backend name (e.g., 'QiaoTong (桥通)')."""

@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from qiao_mcp.headless import HeadlessConfig, HeadlessSessionManager
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.stage_contract import validate_stage_input
 
@@ -42,6 +43,7 @@ class QtModelProvider(BridgeProvider):
     # 没有这两个默认值，那些实例一调 is_available() 就 AttributeError。
     _probe_cache: dict[str, Any] | None = None
     _probe_at: float = 0.0
+    _headless: HeadlessSessionManager | None = None
     _bound_model_instance: ContextVar[str | None] = ContextVar(
         "qiao_mcp_bound_model_instance", default=None,
     )
@@ -52,22 +54,82 @@ class QtModelProvider(BridgeProvider):
         "qiao_mcp_operation_snapshot", default=None,
     )
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        headless: HeadlessConfig | HeadlessSessionManager | bool | None = None,
+    ):
         """Initialize the qtmodel provider and bind the qtmodel API objects.
 
         只做 import 与绑定，**不做**网络探测：MCP server 在 import 期就构造
         provider，而探测最坏要枚举 461 个候选端口（psutil 在 macOS 上常因
         AccessDenied 回退到逐端口连接），不能让 server 启动同步等待。
         真实连通性由 is_available() 惰性探测并缓存。
+        无界面模式同样惰性启动，不在构造期拉起 Qiaotong.exe。
         """
-        self._mdb = None
-        self._odb = None
-        self._cdb = None
+        self._mdb: Any = None
+        self._odb: Any = None
+        self._cdb: Any = None
         self._available = False
         self._unavailable_reason = ""
         self._probe_cache: dict[str, Any] | None = None
         self._probe_at = 0.0
+        self._headless: HeadlessSessionManager | None = None
+        if isinstance(headless, HeadlessSessionManager):
+            self._headless = headless
+        elif isinstance(headless, HeadlessConfig):
+            self._headless = HeadlessSessionManager(headless)
+        elif headless is True:
+            self._headless = HeadlessSessionManager(HeadlessConfig())
+        elif headless is None:
+            config = HeadlessConfig.from_env()
+            if config is not None:
+                self._headless = HeadlessSessionManager(config)
         self._try_import()
+
+    @property
+    def is_headless(self) -> bool:
+        """Whether this provider routes backend calls to a managed headless session."""
+        return self._headless is not None
+
+    def configure_headless(self, config: HeadlessConfig | HeadlessSessionManager) -> None:
+        """Configure headless mode before any session has started (e.g. from CLI args)."""
+        if self._headless is not None:
+            self._headless.close()
+        self._headless = (
+            config
+            if isinstance(config, HeadlessSessionManager)
+            else HeadlessSessionManager(config)
+        )
+        self._probe_cache = None
+        self._probe_at = 0.0
+
+    def run_in_session(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run fn on the headless session thread (lazily starting it), or directly in desktop mode."""
+        manager = self._headless
+        if manager is None:
+            return fn(*args, **kwargs)
+        return manager.run(fn, *args, **kwargs)
+
+    async def run_in_session_async(
+        self, fn: Callable[..., Any], *args: Any, **kwargs: Any,
+    ) -> Any:
+        """Run fn on the headless session thread from async code without copying ContextVars."""
+        manager = self._headless
+        if manager is None:
+            return fn(*args, **kwargs)
+        return await manager.run_async(fn, *args, **kwargs)
+
+    def close(self) -> None:
+        """Release any managed headless QiaoTong process."""
+        manager = self._headless
+        if manager is not None:
+            manager.close()
+
+    def _ensure_headless_ready(self) -> None:
+        manager = self._headless
+        if manager is not None:
+            manager.ensure_session()
 
     def _try_import(self):
         """Import qtmodel and bind mdb/odb/cdb.
@@ -169,17 +231,54 @@ class QtModelProvider(BridgeProvider):
                 "client": {"qtmodel_version": self.version},
             }
 
-        try:
-            return self._retry_disconnected_probe(probe)
-        except Exception as e:
-            return {
-                "status": "probe_failed",
-                "connected": False,
-                "compatible": None,
-                "message": f"探测桥通服务失败（{type(e).__name__}: {e}）。",
-                "action": "确认桥通软件已启动，并检查 QIAOTONG_HTTP_URL 是否指向正确端口。",
-                "client": {"qtmodel_version": self.version},
-            }
+        def _query() -> dict[str, Any]:
+            if self._headless is not None:
+                try:
+                    self._headless.ensure_session()
+                except Exception as e:
+                    return {
+                        "status": "headless_start_failed",
+                        "connected": False,
+                        "compatible": None,
+                        "message": f"无界面桥通会话不可用（{type(e).__name__}: {e}）。",
+                        "action": (
+                            "确认 QIAOTONG_HEADLESS_EXE 指向支持 --no-gui 的配套 Qiaotong.exe，"
+                            "且本机已完成桥通授权验证。"
+                        ),
+                        "client": {
+                            "qtmodel_version": self.version,
+                            "headless": self._headless.diagnostics(),
+                        },
+                    }
+            try:
+                result = self._retry_disconnected_probe(probe)
+            except Exception as e:
+                return {
+                    "status": "probe_failed",
+                    "connected": False,
+                    "compatible": None,
+                    "message": f"探测桥通服务失败（{type(e).__name__}: {e}）。",
+                    "action": (
+                        "确认无界面桥通进程正常运行。"
+                        if self._headless is not None
+                        else "确认桥通软件已启动，并检查 QIAOTONG_HTTP_URL 是否指向正确端口。"
+                    ),
+                    "client": {
+                        "qtmodel_version": self.version,
+                        **(
+                            {"headless": self._headless.diagnostics()}
+                            if self._headless is not None
+                            else {}
+                        ),
+                    },
+                }
+            if self._headless is not None and isinstance(result, dict):
+                client = dict(result.get("client") or {})
+                client["headless"] = self._headless.diagnostics()
+                result = {**result, "client": client}
+            return result
+
+        return self.run_in_session(_query)
 
     @staticmethod
     def _retry_disconnected_probe(probe: Callable[[], Any]) -> Any:
@@ -244,21 +343,29 @@ class QtModelProvider(BridgeProvider):
                     "（2.9.0 起的 PyPI 正式发布，或上游源码 ≥ 5f4f4eb）并同步升级桥通。"
                 ),
             }
-        try:
-            result = self._retry_disconnected_probe(probe)
-            return result if isinstance(result, dict) else {
-                "status": "state_unknown",
-                "message": "qtmodel 返回了无效的模型状态。",
-                "action": "请升级 qtmodel 和桥通软件。",
-            }
-        except Exception as e:
-            return {
-                "status": "probe_failed",
-                "connected": False,
-                "compatible": None,
-                "message": f"探测模型状态失败（{type(e).__name__}: {e}）。",
-                "action": "确认桥通软件已启动并重试。",
-            }
+        def _query_state() -> dict[str, Any]:
+            try:
+                self._ensure_headless_ready()
+                result = self._retry_disconnected_probe(probe)
+                return result if isinstance(result, dict) else {
+                    "status": "state_unknown",
+                    "message": "qtmodel 返回了无效的模型状态。",
+                    "action": "请升级 qtmodel 和桥通软件。",
+                }
+            except Exception as e:
+                return {
+                    "status": "probe_failed",
+                    "connected": False,
+                    "compatible": None,
+                    "message": f"探测模型状态失败（{type(e).__name__}: {e}）。",
+                    "action": (
+                        "确认无界面桥通会话已就绪并检查 QIAOTONG_HEADLESS_EXE 配置。"
+                        if self._headless is not None
+                        else "确认桥通软件已启动并重试。"
+                    ),
+                }
+
+        return self.run_in_session(_query_state)
 
     def get_model_edit_readiness(self) -> dict[str, Any]:
         """Read edit preparation diagnostics without requiring edit permission."""
@@ -471,7 +578,12 @@ class QtModelProvider(BridgeProvider):
             probe = getattr(QtServer, "get_connection_status", None)
             if probe is None:
                 return None
-            status = probe()
+
+            def _do_probe() -> Any:
+                self._ensure_headless_ready()
+                return probe()
+
+            status = self.run_in_session(_do_probe)
         except Exception:
             return None
         if not isinstance(status, dict):
@@ -585,7 +697,18 @@ class QtModelProvider(BridgeProvider):
         • Deformation: {node_id, dx, dy, dz, rx, ry, rz} — lowercase, meters/radians
         • Force: {element_id, force_i: {Fx,Fy,Fz,Mx,My,Mz}, force_j: {...}} — nested, kN/kN·m
         • Access fields like: result['dz'] for displacement, result['force_i']['My'] for moment
+        """ + (
+            """
+        ### Headless Mode (无界面模式)
+        This server manages a dedicated headless QiaoTong process (`--no-gui`).
+        • Never overwrite an existing `.bfmd`: `save_model_file` must target a new path.
+        • In strict mode, save the committed model to a new `.bfmd` before `run_analysis`,
+          and keep `show_view=False`. After a successful solve, the model is locked.
+        • Desktop-only view/screenshot/GUI commands return `HEADLESS_UNSUPPORTED`.
         """
+            if self.is_headless
+            else ""
+        )
 
 
     def _require_available(self):
