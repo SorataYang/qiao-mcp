@@ -7,6 +7,7 @@ Model Context Protocol (MCP), enabling LLMs to interact with bridge
 structural analysis tools.
 """
 
+import argparse
 import logging
 import os
 import sys
@@ -20,6 +21,7 @@ if sys.platform == "win32":
 
 from qiao_mcp import __version__
 from qiao_mcp.domain_server import CATALOG_LAYOUT_ENV, DEFAULT_CATALOG_LAYOUT, DomainMCPServer
+from qiao_mcp.headless import HeadlessConfig
 from qiao_mcp.prompts import register_prompts
 from qiao_mcp.providers import PROVIDER_ENV, create_provider
 from qiao_mcp.resources import register_resources
@@ -159,9 +161,97 @@ logger.info(f"🌉 Qiao-MCP server initialized with {provider.get_software_name(
 
 # ── Entry Point ───────────────────────────────────────────────────────
 
-def main():
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="qiao-mcp",
+        description="Qiao-MCP server for bridge structural design and analysis.",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        default=False,
+        help="Start a managed headless QiaoTong session lazily (equivalent to QIAOTONG_HEADLESS=1).",
+    )
+    parser.add_argument(
+        "--headless-exe",
+        default=None,
+        help="Path to headless-capable Qiaotong.exe (overrides QIAOTONG_HEADLESS_EXE).",
+    )
+    parser.add_argument(
+        "--headless-port",
+        type=int,
+        default=None,
+        help="Localhost port for the headless session (1024-65535, excluding 55125-55585).",
+    )
+    parser.add_argument(
+        "--headless-timeout",
+        type=float,
+        default=None,
+        help="Headless startup timeout in seconds (default: 60).",
+    )
+    parser.add_argument(
+        "--headless-log-dir",
+        default=None,
+        help="Directory for headless JSONL run logs.",
+    )
+    parser.add_argument(
+        "--headless-show-console",
+        action="store_true",
+        default=False,
+        help="Request an independent console window when supported by Qiaotong.exe.",
+    )
+    parser.add_argument(
+        "--headless-reusable",
+        action="store_true",
+        default=False,
+        help="Request reusable headless mode (strict=False) when supported by Qiaotong.exe.",
+    )
+    return parser.parse_args(argv)
+
+
+def _apply_cli_headless(args: argparse.Namespace) -> None:
+    has_headless_flag = any((
+        args.headless,
+        args.headless_exe is not None,
+        args.headless_port is not None,
+        args.headless_timeout is not None,
+        args.headless_log_dir is not None,
+        args.headless_show_console,
+        args.headless_reusable,
+    ))
+    if not has_headless_flag:
+        return
+    base = HeadlessConfig.from_env() or HeadlessConfig()
+    config = HeadlessConfig(
+        exe_path=args.headless_exe if args.headless_exe is not None else base.exe_path,
+        timeout=args.headless_timeout if args.headless_timeout is not None else base.timeout,
+        port=args.headless_port if args.headless_port is not None else base.port,
+        log_dir=args.headless_log_dir if args.headless_log_dir is not None else base.log_dir,
+        show_console=args.headless_show_console or base.show_console,
+        strict=False if args.headless_reusable else base.strict,
+    )
+    configure = getattr(provider, "configure_headless", None)
+    if not callable(configure):
+        raise ValueError(
+            f"Provider {provider.name!r} does not support --headless mode "
+            "(当前后端不支持无界面模式)."
+        )
+    configure(config)
+    logger.info(
+        "Configured headless mode for %s (strict=%s)",
+        provider.get_software_name(),
+        config.strict,
+    )
+
+
+def main(argv: list[str] | None = None):
     """Run the Qiao-MCP server."""
-    mcp.run(transport="stdio")
+    args = _parse_cli_args(argv)
+    _apply_cli_headless(args)
+    try:
+        mcp.run(transport="stdio")
+    finally:
+        provider.close()
 
 
 if __name__ == "__main__":

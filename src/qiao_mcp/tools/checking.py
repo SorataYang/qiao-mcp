@@ -245,6 +245,7 @@ def register_checking_tools(mcp: MCPServer, provider: BridgeProvider):
             status = await wait_for_operation(
                 lambda: provider.solve_concrete_check(name=name, wait=True, max_wait=max_wait_seconds),
                 ctx, label="Concrete check / 混凝土检算", total=max_wait_seconds,
+                provider=provider,
             )
             state = str(status.get("state", "")).lower() if isinstance(status, dict) else ""
             if (

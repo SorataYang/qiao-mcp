@@ -2990,25 +2990,36 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
             kwargs: dict[str, Any] = {"read_timeout": read_timeout}
             if show_view:
                 kwargs["show_view"] = True
-            loop = asyncio.get_running_loop()
-            solve = loop.run_in_executor(
-                None, copy_context().run, lambda: provider.run_analysis(**kwargs)
-            )
-            elapsed = 0
-            # 每 5 秒发一次进度心跳，直到求解线程返回
-            while True:
-                done, _ = await asyncio.wait({solve}, timeout=5)
-                if done:
-                    status = await solve  # 传播求解线程中的异常
-                    break
-                elapsed += 5
-                try:
-                    await ctx.report_progress(
-                        progress=elapsed, total=read_timeout,
-                        message=f"Solving… {elapsed}s elapsed (求解中，已用 {elapsed}s)",
-                    )
-                except Exception:
-                    pass  # 进度上报失败不应影响求解
+            if getattr(provider, "is_headless", False):
+                from qiao_mcp.execution import wait_for_operation
+
+                status = await wait_for_operation(
+                    lambda: provider.run_analysis(**kwargs),
+                    ctx,
+                    label="Solving / 求解中",
+                    total=read_timeout,
+                    provider=provider,
+                )
+            else:
+                loop = asyncio.get_running_loop()
+                solve = loop.run_in_executor(
+                    None, copy_context().run, lambda: provider.run_analysis(**kwargs)
+                )
+                elapsed = 0
+                # 每 5 秒发一次进度心跳，直到求解线程返回
+                while True:
+                    done, _ = await asyncio.wait({solve}, timeout=5)
+                    if done:
+                        status = await solve  # 传播求解线程中的异常
+                        break
+                    elapsed += 5
+                    try:
+                        await ctx.report_progress(
+                            progress=elapsed, total=read_timeout,
+                            message=f"Solving… {elapsed}s elapsed (求解中，已用 {elapsed}s)",
+                        )
+                    except Exception:
+                        pass  # 进度上报失败不应影响求解
             # 用户终止等结局不抛错而是返回状态，必须核对后才能宣告完成
             state = str(status.get("state", "")).lower() if isinstance(status, dict) else ""
             if (

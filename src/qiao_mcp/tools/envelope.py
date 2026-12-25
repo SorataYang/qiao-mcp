@@ -25,6 +25,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from qiao_mcp.execution import deferred_headless_operation
 from qiao_mcp.tools.schemas import MessageResult, ObjectResult
 
 
@@ -430,6 +431,12 @@ def _wrap(fn: Callable, provider: Any = None, operation: str = "connection") -> 
         @functools.wraps(fn)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
+                if getattr(provider, "is_headless", False):
+                    # Headless sessions bind ContextVar & thread affinity to their
+                    # dedicated worker thread; wait_for_operation enters
+                    # operation_context() on that worker thread instead.
+                    with deferred_headless_operation(operation):
+                        return _normalize(await fn(*args, **kwargs))
                 with allowed_operation():
                     return _normalize(await fn(*args, **kwargs))
             except Exception as e:
@@ -441,9 +448,16 @@ def _wrap(fn: Callable, provider: Any = None, operation: str = "connection") -> 
 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
+            def _run() -> Any:
                 with allowed_operation():
                     return _normalize(fn(*args, **kwargs))
+
+            try:
+                if getattr(provider, "is_headless", False):
+                    runner = getattr(provider, "run_in_session", None)
+                    if callable(runner):
+                        return runner(_run)
+                return _run()
             except Exception as e:
                 if not _outcome_unknown(e):
                     raise

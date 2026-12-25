@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import MCPServer
 from pydantic import BaseModel, Field
 
+from qiao_mcp.execution import run_in_provider_thread
 from qiao_mcp.jobs import JobStore, refresh_job, start_job
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.tools.envelope import ToolError
@@ -72,7 +73,7 @@ def register_job_tools(mcp: MCPServer, provider: BridgeProvider):
         if (kind == "analysis" and name) or (kind == "concrete_check" and (not name.strip() or show_view)):
             raise ToolError("analysis requires empty name; concrete_check requires name and show_view=false")
         try:
-            job = await asyncio.to_thread(start_job, store, provider, request_id, {
+            job = await run_in_provider_thread(provider, start_job, store, provider, request_id, {
                 "kind": kind, "name": name, "show_view": show_view,
             })
             return JobResult(job=AnalysisJob.model_validate(job))
@@ -94,7 +95,7 @@ def register_job_tools(mcp: MCPServer, provider: BridgeProvider):
             job_id: Durable handle returned by start_analysis_job or list_analysis_jobs.
         """
         try:
-            job = await asyncio.to_thread(refresh_job, store, provider, job_id)
+            job = await run_in_provider_thread(provider, refresh_job, store, provider, job_id)
             return JobResult(job=AnalysisJob.model_validate(job))
         except Exception as exc:
             raise ToolError(f"Cannot read job: {exc}") from exc
