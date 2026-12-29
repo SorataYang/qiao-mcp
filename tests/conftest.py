@@ -3,9 +3,9 @@
 import base64
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from qiao_mcp.providers.qtmodel_provider import QtModelProvider
-from qiao_mcp.registration import OperationServer as MCPServer
 
 PNG_BASE64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG9s"
@@ -177,7 +177,7 @@ def tool_fns(register, provider, wrap=True):
         register_tools_with_envelope(mcp, register, provider)
     else:
         register(mcp, provider)
-    return {t.name: t.fn for t in mcp.registered_tools.values()}
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}
 
 
 def tool_text(result):

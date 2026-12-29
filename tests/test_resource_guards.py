@@ -5,9 +5,9 @@ import json
 import threading
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError
 
-from qiao_mcp.registration import OperationServer as MCPServer
 from qiao_mcp.resources import register_resources
 
 RESOURCES = {

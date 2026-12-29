@@ -18,8 +18,8 @@ import pytest
 from conftest import FakeDb, tool_fns
 
 from qiao_mcp.providers.qtmodel_provider import QtModelProvider
-from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.envelope import ToolError
+from qiao_mcp.tools.status import register_status_tools
 
 CONNECTED = {
     "status": "connected",
@@ -113,7 +113,7 @@ def test_provider_survives_probe_exception(provider, monkeypatch):
 
 
 def _check(provider):
-    return tool_fns(register_api_gateway_tools, provider)["check_qiaotong_connection"]
+    return tool_fns(register_status_tools, provider)["check_qiaotong_connection"]
 
 
 def test_tool_surfaces_version_mismatch_as_actionable_text(provider, patch_status):

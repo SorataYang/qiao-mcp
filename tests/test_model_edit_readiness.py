@@ -6,10 +6,10 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import tool_fns
+from mcp.server.mcpserver import MCPServer
 
-from qiao_mcp.registration import OperationServer as MCPServer
-from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.envelope import _annotations_for, _operation_for, register_tools_with_envelope
+from qiao_mcp.tools.status import register_status_tools
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def test_readiness_ignores_model_guard_and_preserves_response(diagnostic_provide
     # The response is intentionally opaque: do not invent a server field layout.
     raw = {"status": "blocked", "preparation_token": "opaque-token", "future_field": {"value": 3}}
     p._mdb.get_model_edit_readiness = Mock(return_value=raw)
-    result = tool_fns(register_api_gateway_tools, p)["get_model_edit_readiness"]()
+    result = tool_fns(register_status_tools, p)["get_model_edit_readiness"]()
     assert result == {"status": "success", "readiness": raw}
     p.get_model_state.assert_not_called()
     assert p._mdb.calls == p._odb.calls == p._cdb.calls == []
@@ -96,7 +96,7 @@ def test_real_client_uses_readonly_header_and_preserves_unknown_fields(diagnosti
 
 def test_readiness_schema_and_annotations(diagnostic_provider):
     mcp = MCPServer("readiness")
-    register_tools_with_envelope(mcp, register_api_gateway_tools, diagnostic_provider)
+    register_tools_with_envelope(mcp, register_status_tools, diagnostic_provider)
     diagnostic_provider._mdb.get_model_edit_readiness = Mock(return_value={"opaque": 1})
     structured = asyncio.run(mcp.call_tool("get_model_edit_readiness", {})).structured_content
     assert structured["status"] == "success"
