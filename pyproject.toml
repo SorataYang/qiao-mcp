@@ -20,9 +20,6 @@ classifiers = [
 dependencies = [
     # MCPServer 迁移以 2.3.0 为基线，暂限同一维护线。
     "mcp[cli]>=2.3.0,<2.4",
-    "numpy>=2.4.2",
-    "openpyxl>=3.1.5",
-    "pandas>=3.0.1",
     # 旧 qtmodel 未声明 import 所需的 psutil/requests；2.9.3 已补声明，
     # 此处仍为支持范围内的旧版本保留这些直接依赖。
     "psutil>=5.9",
