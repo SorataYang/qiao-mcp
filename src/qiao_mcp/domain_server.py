@@ -17,6 +17,7 @@ from qiao_mcp.tools.schemas import ObjectResult
 
 CATALOG_LAYOUT_ENV = "QIAO_MCP_CATALOG_LAYOUT"
 DEFAULT_CATALOG_LAYOUT = "discovery"
+SLIM_DOMAIN_NAMES = ("inspect_bridge", "view_model")
 
 
 class SearchResult(ObjectResult):
@@ -108,8 +109,10 @@ class DomainMCPServer(OperationServer):
         self, name: str | None = None, *, catalog_layout: str = DEFAULT_CATALOG_LAYOUT,
         **kwargs: Any,
     ) -> None:
-        if catalog_layout not in {"discovery", "domains", "flat"}:
-            raise ValueError(f"{CATALOG_LAYOUT_ENV} must be 'discovery', 'domains' or 'flat', got {catalog_layout!r}")
+        if catalog_layout not in {"discovery", "domains", "flat", "slim"}:
+            raise ValueError(
+                f"{CATALOG_LAYOUT_ENV} must be 'discovery', 'domains', 'flat' or 'slim', got {catalog_layout!r}"
+            )
         self.catalog_layout = catalog_layout
         self._bound_domains: dict[str, BoundDomain] = {}
         self._catalog_key: tuple[int, ...] | None = None
@@ -208,6 +211,9 @@ class DomainMCPServer(OperationServer):
             return await self._discovery.list_tools()
         if self.catalog_layout == "flat":
             return await super().list_tools()
+        if self.catalog_layout == "slim":
+            domains = self._domains()
+            return [domains[name].tool for name in SLIM_DOMAIN_NAMES if name in domains]
         return [domain.tool for domain in self._domains().values()]
 
     async def call_tool(
