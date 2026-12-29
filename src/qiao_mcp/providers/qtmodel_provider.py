@@ -611,6 +611,21 @@ class QtModelProvider(BridgeProvider):
             raise ValueError(f"Unknown api_object '{api_object}'. Must be one of: mdb, odb, cdb")
         return mapping[api_object]
 
+    def get_execution_namespace(self) -> dict[str, Any]:
+        """Return pre-injected `qtmodel` handles for `execute_qtmodel_code`."""
+        self._require_available()
+        namespace: dict[str, Any] = {
+            "mdb": self._mdb,
+            "odb": self._odb,
+            "cdb": self._cdb,
+        }
+        try:
+            import qtmodel
+            namespace["qtmodel"] = qtmodel
+        except ImportError:
+            pass
+        return namespace
+
     def _validated_method(self, api_object: str, method: str, kwargs: dict[str, Any]):
         """Resolve an explicit capability and bind every argument before calling."""
         self._require_available()
