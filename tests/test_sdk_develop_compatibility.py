@@ -1,4 +1,4 @@
-"""Exercise source-build extensions and explicit rejection on published SDK wheels."""
+"""Exercise the distinct tendon and report contracts in released and source SDKs."""
 
 import inspect
 import json
@@ -22,20 +22,21 @@ def extended_tendons(reviewed_qtmodel_version):
     """Develop may retain an older version label; inspect the actual public contract."""
     import qtmodel
 
-    flags = [
-        "relevant_elements" in inspect.signature(getattr(qtmodel.mdb, method)).parameters
+    fields = [
+        {"relevant_elements", "relevant_element_ids", "vertical_bot_flags"}
+        & inspect.signature(getattr(qtmodel.mdb, method)).parameters.keys()
         for method in TENDON_METHODS
     ]
-    assert flags[0] == flags[1], "Review a build with only one extended tendon method"
-    return flags[0]
+    assert fields[0] == fields[1], "Review a build with only one extended tendon method"
+    return fields[0]
 
 
 def tendon_arguments():
     return {
         "name": "T1", "property_name": "P1", "group_name": "G1", "num": 2,
         "line_type": 2, "symmetry": 0, "position_type": 2,
-        "control_points": [[0, 0.2, 0, 1], [10, -0.3, 2, 0]],
-        "control_points_lateral": [[0, 0.1, 0], [10, 0.2, 2]],
+        "control_points": [[0, 0.2, 0, 1], [10, -0.3, 0, 0]],
+        "control_points_lateral": [[0, 0.1, 0], [10, 0.2, 0]],
         "point_insert": [1, 1, 3], "tendon_direction": None,
         "rotation_angle": 3, "rotate_bias": [0.1, 0.2],
         "track_group": "Track", "projection": False,
@@ -43,7 +44,11 @@ def tendon_arguments():
 
 
 @pytest.mark.parametrize("method", TENDON_METHODS)
-@pytest.mark.parametrize("association", [{}, {"relevant_elements": [3, 5]}, {"relevant_elements": []}])
+@pytest.mark.parametrize("association", [
+    {}, {"relevant_elements": [3, 5]}, {"relevant_elements": []},
+    {"relevant_element_ids": [3, 5]}, {"relevant_element_ids": []},
+    {"vertical_bot_flags": [True, False], "relevant_element_ids": [3, 5]},
+])
 def test_extended_tendon_wire_or_explicit_rejection(
     qtmodel_wire, extended_tendons, method, association,
 ):
@@ -54,20 +59,25 @@ def test_extended_tendon_wire_or_explicit_rejection(
         arguments.update(new_name="T2", tendon_2d=True)
     listed = provider.list_api_methods("mdb", method)
     signature = next(item["signature"] for item in listed if item["method"] == method)
-    assert ("relevant_elements" in signature) is extended_tendons
-    if not extended_tendons:
+    for key in ("relevant_elements", "relevant_element_ids", "vertical_bot_flags"):
+        assert (key in signature) == (key in extended_tendons)
+    if not extended_tendons or association.keys() - extended_tendons:
         match = "Arguments do not match" if association else "control_points"
         with pytest.raises(ToolError, match=match):
             functions["call_qtmodel_api"](api_object="mdb", method=method, kwargs=arguments)
         assert requests == []
         return
 
+    expected = dict(arguments)
     result = functions["call_qtmodel_api"](api_object="mdb", method=method, kwargs=arguments)
+    assert arguments == expected
     assert result["status"] == "success"
     assert [header for header, _ in requests] == [method.replace("_", "-").upper(), "UPDATE"]
     payload = dict(requests[0][1])
     payload.pop("version")
-    assert payload == arguments
+    if "relevant_elements" in expected and "relevant_element_ids" in extended_tendons:
+        expected["relevant_element_ids"] = expected.pop("relevant_elements")
+    assert payload == expected
 
 
 @pytest.mark.parametrize("method", TENDON_METHODS)
@@ -78,11 +88,16 @@ def test_extended_tendon_wire_or_explicit_rejection(
     {"relevant_elements": [True]},
     {"relevant_elements": [1.5]},
     {"relevant_elements": ["3"]},
+    {"relevant_element_ids": ["3"]},
+    {"relevant_element_ids": [True]},
+    {"relevant_element_ids": [3, 3]},
+    {"relevant_element_ids": [3, 5], "relevant_elements": [3, 4]},
+    {"vertical_bot_flags": [False, False]},
 ])
 def test_invalid_tendon_extensions_never_write(qtmodel_wire, extended_tendons, method, invalid):
     provider, requests = qtmodel_wire
     functions = tool_fns(register_api_gateway_tools, provider)
-    match = next(iter(invalid)) if extended_tendons or "control_points" in invalid else "Arguments do not match"
+    match = next(iter(invalid)) if not invalid.keys() - extended_tendons - {"control_points"} else "Arguments do not match"
     with pytest.raises(ToolError, match=match):
         functions["call_qtmodel_api"](
             api_object="mdb", method=method, kwargs={**tendon_arguments(), **invalid},
@@ -193,3 +208,54 @@ def test_prestress_control_stress_in_pa_is_forwarded_without_conversion(qtmodel_
     assert requests[0][1]["tension_type"] == 0
     assert "1395000000.0 Pa" in result["message"]
     assert "control stress" in result["message"]
+
+
+@pytest.mark.parametrize("ids", [[3, 5], []])
+def test_create_tendon_2d_preserves_native_flags_and_associations(qtmodel_wire, extended_tendons, ids):
+    provider, requests = qtmodel_wire
+    create = tool_fns(register_tendon_tools, provider)["create_tendon_2d"]
+    arguments = dict(name="T", property_name="P", point_insert=[1, 1, 3], position_type=2,
+                     control_points=[[0, 0.2, 0], [10, -0.3, 0]], vertical_bot_flags=[True, False],
+                     relevant_element_ids=ids)
+    if "vertical_bot_flags" not in extended_tendons:
+        with pytest.raises(ToolError, match="does not support"):
+            create(**arguments)
+        assert requests == []
+        return
+    create(**arguments)
+    assert [key for key, _ in requests] == ["ADD-TENDON-2D", "UPDATE"]
+    assert requests[0][1] == {
+        **arguments, "control_points": [[0, 0.2, 0, 1], [10, -0.3, 0, 0]],
+        "group_name": "默认钢束组", "num": 1, "line_type": 1, "symmetry": 2,
+        "tendon_direction": None, "control_points_lateral": None, "rotation_angle": 0,
+        "rotate_bias": None, "track_group": "默认结构组", "projection": True,
+        "version": provider.version,
+    }
+
+
+@pytest.mark.parametrize("name", ["", "T1"])
+def test_tendon_statistics_preserve_filters_and_native_units(qtmodel_wire, monkeypatch, name):
+    from qtmodel.core.qt_server import QtServer
+
+    provider, requests = qtmodel_wire
+    query = tool_fns(register_query_tools, provider)["get_model_data"]
+    if not hasattr(provider._mdb, "get_tendon_material_statistics"):
+        with pytest.raises(ToolError, match="get_tendon_material_statistics"):
+            query(kind="tendon_material_statistics", name=name)
+        assert requests == []
+        return
+    expected = {"units": {"weight": "N"}, "summary": {"total_weight": 125.5},
+                "by_material": [{"id": 1}], "by_property": [], "by_group": [], "tendons": []}
+    send = Mock(return_value=json.dumps(expected))
+    monkeypatch.setattr(QtServer, "send_command", send)
+    result = query(kind="tendon_material_statistics", name=name)
+    send.assert_called_once()
+    assert send.call_args.kwargs["header"] == "GET-TENDON-MATERIAL-STATISTICS"
+    assert json.loads(send.call_args.kwargs["command"]) == {
+        "tendon_names": [name] if name else [], "group_names": [], "material_names": [],
+        "property_names": [], "include_details": False, "only_tensioned": False,
+        "version": provider.version,
+    }
+    assert result["data"] == expected
+    assert result["units"] == expected["units"]
+    assert result["source"]["selectors"]["name"] == name

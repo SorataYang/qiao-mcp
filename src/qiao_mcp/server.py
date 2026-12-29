@@ -7,6 +7,7 @@ Model Context Protocol (MCP), enabling LLMs to interact with bridge
 structural analysis tools.
 """
 
+import argparse
 import logging
 import os
 import sys
@@ -20,6 +21,15 @@ if sys.platform == "win32":
 
 from qiao_mcp import __version__
 from qiao_mcp.domain_server import CATALOG_LAYOUT_ENV, DEFAULT_CATALOG_LAYOUT, DomainMCPServer
+from qiao_mcp.headless import (
+    HEADLESS_EXE_ENV,
+    HEADLESS_LOG_DIR_ENV,
+    HEADLESS_PORT_ENV,
+    HEADLESS_REUSABLE_ENV,
+    HEADLESS_SHOW_CONSOLE_ENV,
+    HEADLESS_TIMEOUT_ENV,
+    HeadlessConfig,
+)
 from qiao_mcp.prompts import register_prompts
 from qiao_mcp.providers import PROVIDER_ENV, create_provider
 from qiao_mcp.resources import register_resources
@@ -81,7 +91,7 @@ if _CATALOG_LAYOUT == "discovery":
         "All original operations and domain calls remain callable for compatibility.\n\n"
     )
 
-_SERVER_INSTRUCTIONS = (
+_INSTRUCTION_PREFIX = (
     f"You are an AI assistant for bridge structural design "
     f"using {provider.get_software_name()} via Qiao-MCP.\n"
     "Start with check_qiaotong_connection; use get_model_status to confirm the "
@@ -100,17 +110,18 @@ _SERVER_INSTRUCTIONS = (
     "not support this instance binding.\n\n"
     + _CATALOG_GUIDE
     + "## Software-Specific Rules — Read Before Using Any Tool\n"
-    + provider.get_llm_instructions()
-    + "\n## Available Tool Groups\n"
+)
+_TOOL_GUIDE = (
+    "\n## Available Tool Groups\n"
     "Core:     create_nodes_linear, create_nodes, create_elements, create_material, create_section (全部参数化截面类型), create_polygon_section, create_line_width_section, create_section_from_properties\n"
     "Loads:    create_load_group, create_load_case, set_self_weight_stage, set_gravity, apply_nodal_force, apply_beam_distributed_load, add_system_temperature, add_gradient_temperature, add_support_settlement\n"
     "Boundary: set_support, add_elastic_link, add_master_slave_link, add_elastic_support\n"
     "Groups:   create_structure_group, update_structure_group_name, remove_structure_group, create_boundary_group, add_to_structure_group, remove_from_structure_group, list_group_members\n"
-    "Stages:   add_construction_stage, update_construction_stage, remove_construction_stage. Deletion is subject to the installed SDK's capability guards and the desktop's self-weight, alert and final-stage combination dependency checks; qtmodel 2.9.5/2.9.6 requires construction_stage_definition=1 for deletion. qtmodel 2.9.7/2.9.8 uses the independent deletion route. A rejection must be reported without bypassing guards or automatic reference cleanup. Supplied sub_steps and merge_operation_stage require construction_stage_definition=1 and are unavailable on the current restricted API. Use the gateway mdb.get_construction_stage_definition(stage_id=...) for full input readback.\n"
+    "Stages:   add_construction_stage, update_construction_stage, remove_construction_stage. Deletion is subject to the installed SDK's capability guards and the desktop's self-weight, alert and final-stage combination dependency checks. qtmodel 2.9.5/2.9.6 requires construction_stage_definition=1 for deletion. qtmodel 2.9.7 through 2.10.1 use the independent deletion route. A rejection must be reported without bypassing guards or automatic reference cleanup. Supplied sub_steps and merge_operation_stage require construction_stage_definition=1 on the connected desktop. Use the gateway mdb.get_construction_stage_definition(stage_id=...) for full input readback.\n"
     "Stage scope: Legacy track-geometry combinations (TrackGeometryLoadCombinations) are excluded from this acceptance scope; their known persistence defect is deferred. Existing combination dependency checks still apply. Ordinary updates require target definition readback and reject existing sub_steps (STAGE_SUBSTEPS_UPDATE_UNAVAILABLE) or unavailable readback (STAGE_UPDATE_READBACK_UNAVAILABLE) before writing. The API defect itself is not fixed.\n"
     "Workflow: create_simple_beam_bridge, create_continuous_beam_bridge\n"
     "Queries:  get_model_info, get_model_data(kind=nodes|elements|materials|sections|load_cases|stages|structure_groups|summary|analysis_context|project_metadata|check_context|structure_group_summaries|...), find_entities, calc_section_property, get_special_results\n"
-    "Tendons:  create_tendon_property, create_tendon_2d, apply_prestress, get_tendon_info\n"
+    "Tendons:  create_tendon_property, create_tendon_2d (vertical_bot_flags, relevant_element_ids), apply_prestress, get_tendon_info, get_model_data(kind=tendon_material_statistics)\n"
     "Traffic:  add_node_tandem, add_influence_plane, add_traffic_lane, add_standard_vehicle, create_live_load_case, get_live_load_results\n"
     "Live-load configuration: configure_live_load_system (clearing is opt-in), configure_operation_stage (all four case lists required; [] disables a family); defining loads never implicitly runs analysis\n"
     "Transversal: set_transversal_vehicle, set_transversal_lane, set_transversal_case, get_transversal_data, remove_transversal_data — complete definitions in fixed kN/m; read back actual IDs; lane distribution_widths are meters, node order is preserved; deleting requires an explicit target\n"
@@ -127,6 +138,7 @@ _SERVER_INSTRUCTIONS = (
     "Edit readiness: get_model_edit_readiness — read-only diagnostics even when model operations are blocked; never automatically prepare edits, switch stages or delete results\n"
     "View:     set_view_angle, save_model_screenshot\n"
     "Gateway:  list_qtmodel_api, call_qtmodel_api — 长尾 API 先检索真实签名再调用\n"
+    "On supporting SDKs inspect mdb.get_capabilities and get_check_data(kind=edit_readiness|load_combinations|reinforceable_sections). Use dry_run=True for batch previews and preview=True for cdb.auto_generate_check_load_combinations. Do not commit a second time.\n"
     "State:    get_model_status — 在建模或修改前确认模型是否打开、当前处于前/后处理或求解阶段、是否为基本阶段以及当前允许的操作\n"
     "\n## Choosing Similar Tools\n"
     "Section properties: calc_section_property evaluates supplied geometry; get_model_data(kind=section_property, sec_id=...) reads a stored section; calculate_section_property rewrites properties for all existing sections.\n"
@@ -142,26 +154,109 @@ _SERVER_INSTRUCTIONS = (
 
 # ── Initialize MCP Server ─────────────────────────────────────────────
 
-mcp = DomainMCPServer("qiao-mcp", catalog_layout=_CATALOG_LAYOUT, instructions=_SERVER_INSTRUCTIONS, version=__version__)
-
-# ── Register Tools (wrapped with the structured-return envelope) ──────
-# 所有工具注册统一经 envelope 包装：成功返回结构化 dict，失败抛 ToolError。
-
-register_tool_catalog(mcp, provider)
-
-# Resources 与 Prompts 不经工具包装
-register_resources(mcp, provider)
-register_prompts(mcp)
-
-logger.info(f"🌉 Qiao-MCP server initialized with {provider.get_software_name()} backend")
+def _create_server() -> DomainMCPServer:
+    instructions = _INSTRUCTION_PREFIX + provider.get_llm_instructions() + _TOOL_GUIDE
+    server = DomainMCPServer(
+        "qiao-mcp", catalog_layout=_CATALOG_LAYOUT, instructions=instructions, version=__version__,
+    )
+    register_tool_catalog(server, provider)
+    register_resources(server, provider)
+    register_prompts(server)
+    return server
 
 
 # ── Entry Point ───────────────────────────────────────────────────────
 
-def main():
+def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="qiao-mcp",
+        description="Qiao-MCP server for bridge structural design and analysis.",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        default=False,
+        help="Start a managed headless QiaoTong session lazily (equivalent to QIAOTONG_HEADLESS=1).",
+    )
+    parser.add_argument(
+        "--headless-exe",
+        default=None,
+        help="Path to headless-capable Qiaotong.exe (overrides QIAOTONG_HEADLESS_EXE).",
+    )
+    parser.add_argument(
+        "--headless-port",
+        type=int,
+        default=None,
+        help="Localhost port for the headless session (1024-65535, excluding 55125-55585).",
+    )
+    parser.add_argument(
+        "--headless-timeout",
+        type=float,
+        default=None,
+        help="Headless startup timeout in seconds (default: 60).",
+    )
+    parser.add_argument(
+        "--headless-log-dir",
+        default=None,
+        help="Directory for headless JSONL run logs.",
+    )
+    parser.add_argument(
+        "--headless-show-console",
+        action="store_true",
+        default=False,
+        help="Request an independent console window when supported by Qiaotong.exe.",
+    )
+    parser.add_argument(
+        "--headless-reusable",
+        action="store_true",
+        default=False,
+        help="Request reusable headless mode (strict=False) when supported by Qiaotong.exe.",
+    )
+    return parser.parse_args(argv)
+
+
+def _apply_cli_headless(args: argparse.Namespace) -> None:
+    options = {
+        HEADLESS_EXE_ENV: args.headless_exe,
+        HEADLESS_TIMEOUT_ENV: args.headless_timeout,
+        HEADLESS_PORT_ENV: args.headless_port,
+        HEADLESS_LOG_DIR_ENV: args.headless_log_dir,
+        HEADLESS_SHOW_CONSOLE_ENV: "1" if args.headless_show_console else None,
+        HEADLESS_REUSABLE_ENV: "1" if args.headless_reusable else None,
+    }
+    overrides = {key: str(value) for key, value in options.items() if value is not None}
+    if not args.headless and not overrides:
+        return
+    config = HeadlessConfig.from_options({**os.environ, **overrides})
+    configure = getattr(provider, "configure_headless", None)
+    if not callable(configure):
+        raise ValueError(
+            f"Provider {provider.name!r} does not support --headless mode "
+            "(当前后端不支持无界面模式)."
+        )
+    configure(config)
+    logger.info(
+        "Configured headless mode for %s (strict=%s)",
+        provider.get_software_name(),
+        config.strict,
+    )
+
+
+def main(argv: list[str] | None = None):
     """Run the Qiao-MCP server."""
-    mcp.run(transport="stdio")
+    args = _parse_cli_args(argv)
+    was_headless = provider.is_headless
+    _apply_cli_headless(args)
+    try:
+        # MCPServer captures its initialize instructions at construction time.
+        # Keep the importable server for embedding, but honor a CLI mode change.
+        server = _create_server() if __name__ == "__main__" or provider.is_headless != was_headless else mcp
+        server.run(transport="stdio")
+    finally:
+        provider.close()
 
 
 if __name__ == "__main__":
     main()
+else:
+    mcp = _create_server()

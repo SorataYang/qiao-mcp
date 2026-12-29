@@ -46,6 +46,7 @@ def test_qtmodel_options_have_nullable_defaults_and_constrained_schemas(catalog)
         "update_construction_stage": ["sub_steps"],
         "add_influence_plane": ["always_divided_by_beam_shape"],
         "create_live_load_case": ["sub_case_optimized"],
+        "create_tendon_2d": ["vertical_bot_flags", "relevant_element_ids"],
     }
     for tool, parameters in options.items():
         for name in parameters:
@@ -66,6 +67,13 @@ def test_schema_exposes_ranges_enums_lengths_and_workflow_fields(catalog):
     tools = {tool.name: tool for tool in asyncio.run(catalog.list_tools())}
     query = tools["get_model_data"].input_schema["properties"]
     assert "materials" in query["kind"]["enum"]
+    assert "tendon_material_statistics" in query["kind"]["enum"]
+    assert "taper_section_groups" in query["kind"]["enum"]
+    check = tools["get_check_data"].input_schema["properties"]
+    assert {"edit_readiness", "load_combinations", "reinforceable_sections"} <= set(check["kind"]["enum"])
+    assert tools["setup_concrete_check"].input_schema["properties"]["import_forces"]["default"] is True
+    section = tools["add_parametric_reinforcement"].input_schema["properties"]["section_id"]
+    assert {variant["type"] for variant in section["anyOf"]} == {"integer", "string"}
     assert (query["limit"]["minimum"], query["limit"]["maximum"]) == (1, 500)
     assert query["offset"]["minimum"] == 0
     release = tools["add_beam_constraint"].input_schema["properties"]["release_i"]["anyOf"]
@@ -240,6 +248,36 @@ def test_tendon_schemas_keep_track_positioning_and_native_point_order(
     kwargs = fake_provider._mdb.last(method)[2]
     assert kwargs["point_insert"] == (2, 1, 37)
     assert kwargs["control_points"] == [tuple(point) for point in points]
+
+
+def test_tendon_bottom_flags_and_associations_survive_catalog_validation(catalog, fake_provider):
+    result = asyncio.run(catalog.call_tool("create_tendon_2d", {
+        "name": "T", "property_name": "P", "point_insert": [0, 0, 0],
+        "control_points": [[0, -1, 0, 1], [10, -1, 0]],
+        "vertical_bot_flags": [True, False], "relevant_element_ids": [3, 5],
+    })).structured_content
+    assert result["status"] == "success"
+    kwargs = fake_provider._mdb.last("add_tendon_2d")[2]
+    assert kwargs["control_points"] == [(0, -1, 0, 1), (10, -1, 0)]
+    assert kwargs["vertical_bot_flags"] == [True, False]
+    assert kwargs["relevant_element_ids"] == [3, 5]
+    assert fake_provider._mdb.count("update_model") == 1
+
+
+@pytest.mark.parametrize("invalid", [
+    {"vertical_bot_flags": [True]}, {"vertical_bot_flags": [False, False]},
+    {"vertical_bot_flags": [1, 0]}, {"relevant_element_ids": [True]},
+    {"relevant_element_ids": [3, 3]}, {"relevant_element_ids": [0]},
+    {"control_points": [[0, 0, 0, 2], [10, 0, 0]]},
+    {"line_type": 2, "control_points": [[0, 0, 0], [10, 0, 1]]},
+])
+def test_invalid_planar_tendon_never_writes(catalog, fake_provider, invalid):
+    with pytest.raises(ToolError):
+        asyncio.run(catalog.call_tool("create_tendon_2d", {
+            "name": "T", "property_name": "P", "point_insert": [0, 0, 0],
+            "control_points": [[0, 0, 0, 1], [10, 0, 0]], **invalid,
+        }))
+    assert fake_provider._mdb.calls == []
 
 
 def test_spectrum_function_reference_keeps_name_factor_order(catalog, fake_provider):

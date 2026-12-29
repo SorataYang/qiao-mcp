@@ -48,7 +48,7 @@ _OVERVIEW_KINDS = frozenset(
 _CATALOG_KINDS = frozenset({
     "material_summaries", "material_detail", "load_case_summaries", "load_case_detail",
     "load_combination_summaries", "load_combination_detail", "construction_stage_summaries",
-    "element_section", "spans",
+    "element_section", "spans", "tendon_material_statistics", "taper_section_groups",
 })
 _DETAIL_ID_PARAMETERS = {
     "material_detail": "material_id", "load_case_detail": "load_case_id",
@@ -156,6 +156,8 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                 "node_masses" (节点质量；旧版 mass_info 为 [X质量, X惯量, Y惯量, Z惯量]，
                 不含 Y/Z 平动质量，不可当作完整六自由度质量或直接写回),
                 "tendon_properties" (钢束特性；后端可附 strength 及 strength_unit="Pa"),
+                "tendon_material_statistics" (钢束材料用量汇总，按材料、特性、钢束组统计，
+                可用 name 精确选择单束，重量单位 N。逐束明细和组合筛选用 mdb.get_tendon_material_statistics),
                 "deviation_parameters" (制造偏差参数), "deviation_loads" (制造偏差荷载)
                 ── 施工阶段 Stages ──
                 "stages" (施工阶段名), "stage_elements" (阶段内单元, 需 stage_id),
@@ -169,12 +171,14 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                 "load_case_summaries" / "load_case_detail" (荷载工况摘要/分页详情),
                 "load_combination_summaries" / "load_combination_detail" (组合摘要/分页详情),
                 "construction_stage_summaries" (施工阶段摘要, stage_id 随阶段顺序变化),
+                "taper_section_groups" (变截面组原始定义，保留参数短码，列表分页),
                 "element_section" (单元插值后的实际端部截面, 需 ids 和可选 position),
                 "spans" (跨度定义及单元/支承成员)。摘要不是无损写回快照。
             ids: Entity IDs for nodes/elements, int/list/range string "1to10" (编号).
                 New *_detail and element_section require one positive integer
                 or a one-item integer list, not a range string (新详情仅接受单个正整数编号).
-            name: Group name, for group_elements/group_nodes (结构组名)
+            name: Group name for group_elements/group_nodes or exact tendon name for
+                tendon_material_statistics (结构组名或钢束名称)
             sec_id: Section ID, for section_detail/section_shape/section_property (截面号)
             position: Tapered section end, for section_detail (变截面位置 0起/1末)
             stage_id: Stage ID, for stage_* kinds (施工阶段号)
@@ -271,6 +275,8 @@ def register_query_tools(mcp: MCPServer, provider: BridgeProvider) -> None:
                     options[_DETAIL_ID_PARAMETERS[kind]] = entity_id
                 if kind == "element_section":
                     options["position"] = position
+                if kind == "tendon_material_statistics":
+                    options.update(tendon_names=name or None, include_details=False)
                 if kind in _SERVER_PAGED_DETAILS:
                     options.update(limit=limit, offset=offset)
                 data = provider.get_model_catalog_data(kind, **options)

@@ -15,6 +15,7 @@ from qiao_mcp.jobs import JobStore, start_job
 from qiao_mcp.providers.qtmodel_provider import QtModelProvider
 from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.catalog import register_tool_catalog
+from qiao_mcp.tools.checking import register_checking_tools
 from qiao_mcp.tools.envelope import ToolError, _wrap
 from qiao_mcp.tools.group_management import register_group_tools
 from qiao_mcp.tools.modifications import register_modification_tools
@@ -59,6 +60,213 @@ def assert_scope_cleared(server, wire):
     server.send_dict("UPDATE")
     assert wire.calls[-1] == ("UPDATE", {})
     assert QtModelProvider._bound_model_instance.get() is None
+
+
+def test_node_batch_uses_sdk_preview_and_single_guarded_commit(guarded_native, monkeypatch):
+    provider, snapshot, wire, sdk = guarded_native
+    changes = {"changes": [{"node_id": 3, "z": 2.5}]}
+    call = tool_fns(register_api_gateway_tools, provider)["call_qtmodel_api"]
+    if not hasattr(provider._mdb, "update_nodes"):
+        with pytest.raises(ToolError, match="no method"):
+            call(api_object="mdb", method="update_nodes", kwargs=changes)
+        assert wire.calls == []
+        return
+    snapshot["server"].update(pending_rollback=1, model_update_operation_name=1)
+    state = snapshot["model_state"]
+    state["capabilities"]["modify_model"] = False
+    monkeypatch.setattr(sdk, "get_model_state", lambda: deepcopy(snapshot))
+    node = {"node_id": 3, "x": 1.0, "y": 2.0, "z": 2.0}
+
+    def respond(header, payload):
+        if header == "GET-NODE-DATA":
+            assert payload["ids"] == [3]
+            return 200, json.dumps([node])
+        assert payload["expected_model_instance_id"] == "project-a"
+        if header == "MOVE-NODES-BY-OFFSETS":
+            assert payload["offsets"] == [[0, 0, 0.5]]
+            assert payload["expected_model_revision"] == "state-a"
+            node["z"] = 2.5
+            state.update(pending_command_count=1, model_revision="state-b")
+            return 200, "ok"
+        assert header == "UPDATE"
+        assert payload["operation_name"] == "move"
+        assert payload["capture_command_state"] is True
+        assert payload["expected_model_revision"] == "state-b"
+        state.update(pending_command_count=0, history_revision="history-b", latest_undo_id="undo-b")
+        return 200, json.dumps({"success": True, "command_count": 1, "command_state": state})
+
+    wire.response = respond
+    plan = provider.call_api("mdb", "update_nodes", changes)
+    assert plan["dry_run"] is True and plan["summary"]["planned_node_count"] == 1
+    assert [h for h, _ in wire.calls] == ["GET-NODE-DATA"]
+    state["capabilities"]["modify_model"] = True
+    result = provider.call_api("mdb", "update_nodes", {
+        **changes, "dry_run": False, "plan_id": plan["plan"]["plan_id"], "operation_name": "move",
+    })
+    assert [h for h, _ in wire.calls] == [
+        "GET-NODE-DATA", "GET-NODE-DATA", "MOVE-NODES-BY-OFFSETS", "UPDATE", "GET-NODE-DATA",
+    ]
+    assert result["receipt"]["undo_id"] == "undo-b"
+    assert result["verification"]["checked_node_count"] == 1
+
+
+@pytest.mark.parametrize("change,error", [
+    ({"model_instance_id": "project-b"}, "MODEL_INSTANCE_MISMATCH"),
+    ({"model_revision": "state-b"}, "MODEL_REVISION_MISMATCH"),
+    ({"capabilities": {"modify_model": False}}, "modify_model"),
+])
+def test_node_batch_checks_the_sdk_target_before_starting(guarded_native, monkeypatch, change, error):
+    provider, snapshot, wire, sdk = guarded_native
+    current = deepcopy(snapshot)
+    current["model_state"].update(change)
+    monkeypatch.setattr(sdk, "get_model_state", lambda: current)
+    expected = error if hasattr(provider._mdb, "update_nodes") else "no method"
+    with pytest.raises((ValueError, RuntimeError), match=expected):
+        provider.call_api("mdb", "update_nodes", {"changes": [{"node_id": 1, "z": 2}], "dry_run": False})
+    assert wire.calls == []
+    assert_scope_cleared(sdk, wire)
+
+
+@pytest.mark.parametrize("preview", [True, False])
+def test_check_generation_requires_native_capabilities_and_only_commits_writes(guarded_native, preview):
+    provider, snapshot, wire, sdk = guarded_native
+    snapshot["model_state"]["capabilities"].update(modify_model=False, modify_check_data=True)
+    call = tool_fns(register_api_gateway_tools, provider)["call_qtmodel_api"]
+    args = {"standard": 3, "preview": preview, "replace": True, "importance_factor": 1.1,
+            "parameters": {"local_bearing_check": True}, "combination_types": ["基本"]}
+    method = "auto_generate_check_load_combinations"
+    if not hasattr(provider._cdb, method):
+        with pytest.raises(ToolError, match="no method"):
+            call(api_object="cdb", method=method, kwargs=args)
+        assert wire.calls == []
+        return
+    snapshot["server"]["auto_check_load_combinations"] = 1
+    with pytest.raises(ToolError, match="API_NOT_OPEN"):
+        call(api_object="cdb", method=method, kwargs=args)
+    assert wire.calls == []
+    snapshot["server"]["auto_check_load_combination_options"] = 1
+    wire.response = lambda header, body: (200, '{"count":1,"replaced_names":["C1"]}')
+    result = call(api_object="cdb", method=method, kwargs=args)
+    assert "replaced_names" in result["message"]
+    assert wire.calls[0][0] == "AUTO-GENERATE-CHECK-LOAD-COMBINATIONS"
+    assert {key: wire.calls[0][1][key] for key in args} == args
+    if preview:
+        assert len(wire.calls) == 1
+    else:
+        assert wire.calls[0][1]["expected_model_instance_id"] == "project-a"
+        assert wire.calls[1:] == [("UPDATE", {"expected_model_instance_id": "project-a"})]
+
+
+@pytest.mark.parametrize("edit", [False, True])
+@pytest.mark.parametrize("import_forces", [True, False])
+def test_case_definition_and_force_import_commit_contract(guarded_native, edit, import_forces):
+    provider, snapshot, wire, _ = guarded_native
+    case = {"name": "C1", "standard": 1, "structure_type": 1, "group_name": ["G1"],
+            "component_force_type": 0, "user_force_type": [], "cal_setting_type": 0}
+    method = "update_concrete_check_case" if edit else "add_concrete_check_case"
+    args = {"name": "C1", "new_name": "C2"} if edit else case
+    kwargs = {**args, "import_forces": import_forces}
+    if not hasattr(provider._cdb, "update_concrete_check_case"):
+        with pytest.raises(ValueError, match="no method|Arguments do not match"):
+            provider.call_api("cdb", method, kwargs)
+        assert wire.calls == []
+        return
+    snapshot["server"]["concrete_check_case_definition"] = 1
+    wire.response = lambda header, body: (200, json.dumps(case) if header == "GET-CONCRETE-CHECK-CASE" else "ok")
+    provider.call_api("cdb", method, kwargs)
+    command = method.upper().replace("_", "-") + ("" if import_forces else "-DEFINITION")
+    expected = ["GET-CONCRETE-CHECK-CASE"] if edit else []
+    expected.append(command)
+    if edit or not import_forces:
+        expected.append("UPDATE")
+    assert [h for h, _ in wire.calls] == expected
+    sent = dict(wire.calls)[command]
+    assert {key: sent[key] for key in case} == case
+    assert "import_forces" not in sent
+    assert sent["expected_model_instance_id"] == "project-a"
+
+
+def test_check_edit_readiness_requires_declared_capability(guarded_native):
+    provider, snapshot, wire, _ = guarded_native
+    query = tool_fns(register_checking_tools, provider)["get_check_data"]
+    error = "API_NOT_OPEN" if hasattr(provider._cdb, "get_check_edit_readiness") else "does not support"
+    with pytest.raises(ToolError, match=error):
+        query(kind="edit_readiness")
+    assert wire.calls == []
+
+
+def test_concrete_check_setup_explicit_definition_requires_desktop_support(guarded_native):
+    provider, snapshot, wire, _ = guarded_native
+    setup = tool_fns(register_checking_tools, provider)["setup_concrete_check"]
+    if not hasattr(provider._cdb, "update_concrete_check_case"):
+        with pytest.raises(ToolError, match="import_forces"):
+            setup(name="C1", import_forces=False)
+        assert wire.calls == []
+        return
+    with pytest.raises(ToolError, match="API_NOT_OPEN"):
+        setup(name="C1", import_forces=False)
+    assert wire.calls == []
+    snapshot["server"]["concrete_check_case_definition"] = 1
+    result = setup(name="C1", import_forces=False)
+    assert "Definition only" in result["message"]
+    assert [header for header, _ in wire.calls] == ["ADD-CONCRETE-CHECK-CASE-DEFINITION", "UPDATE"]
+    assert all(payload["expected_model_instance_id"] == "project-a" for _, payload in wire.calls)
+    wire.calls.clear()
+    setup(name="C2")
+    assert [header for header, _ in wire.calls] == ["ADD-CONCRETE-CHECK-CASE"]
+
+
+@pytest.mark.parametrize("section", ["8-J", "G7-2"])
+def test_parametric_reinforcement_uses_exact_native_identifier(guarded_native, section):
+    provider, snapshot, wire, _ = guarded_native
+    add = tool_fns(register_checking_tools, provider)["add_parametric_reinforcement"]
+    args = dict(section_id=section, has_inner=False, outer_rebar_info=[[0.016, 77, 0.05, 0.15, 1]])
+    if not hasattr(provider._cdb, "get_reinforceable_sections"):
+        with pytest.raises(ToolError, match="get_reinforceable_sections"):
+            add(**args)
+        assert wire.calls == []
+        return
+    with pytest.raises(ToolError, match="API_NOT_OPEN"):
+        add(**args)
+    snapshot["server"]["reinforceable_sections"] = 1
+    with pytest.raises(ToolError, match="position"):
+        add(**args, position=1)
+    assert wire.calls == []
+    wire.response = lambda header, body: (200, "[]")
+    with pytest.raises(ToolError, match="exact section_id_name"):
+        add(**args)
+    assert [h for h, _ in wire.calls] == ["GET-REINFORCEABLE-SECTIONS"]
+    wire.calls.clear()
+    wire.response = lambda header, body: (200, json.dumps([{"section_id_name": section}]))
+    result = add(**args)
+    assert section in result["message"] and "I端" not in result["message"]
+    assert [h for h, _ in wire.calls] == ["GET-REINFORCEABLE-SECTIONS", "ADD-PARAMETER-REINFORCEMENT", "UPDATE"]
+    assert wire.calls[1][1]["sec_id"] == section
+    assert wire.calls[1][1]["outer_info"] == args["outer_rebar_info"]
+    assert all(payload["expected_model_instance_id"] == "project-a" for _, payload in wire.calls[1:])
+
+
+def test_parametric_reinforcement_preserves_legacy_integer_target(guarded_native):
+    provider, snapshot, wire, _ = guarded_native
+    add = tool_fns(register_checking_tools, provider)["add_parametric_reinforcement"]
+    add(section_id=8, position=1)
+    assert [header for header, _ in wire.calls] == ["ADD-PARAMETER-REINFORCEMENT"]
+    assert wire.calls[0][1]["sec_id"] == 8 and wire.calls[0][1]["position"] == 1
+
+
+def test_unknown_commit_receipt_never_causes_a_second_update(guarded_native):
+    provider, _, wire, _ = guarded_native
+    call = tool_fns(register_api_gateway_tools, provider)["call_qtmodel_api"]
+    if not hasattr(provider._mdb, "commit_model"):
+        with pytest.raises(ToolError, match="no method"):
+            call(api_object="mdb", method="commit_model")
+        assert wire.calls == []
+        return
+    wire.response = lambda header, payload: (200, "legacy confirmation")
+    with pytest.raises(ToolError, match="OUTCOME UNKNOWN.*outcome_unknown"):
+        call(api_object="mdb", method="commit_model")
+    assert [h for h, _ in wire.calls] == ["UPDATE"]
+    assert wire.calls[0][1]["capture_command_state"] is True
 
 
 @pytest.mark.parametrize("action", ["add", "update"])

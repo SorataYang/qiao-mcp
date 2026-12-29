@@ -29,6 +29,10 @@ SpringValues = TwoNumbers | SixNumbers
 SupportExtraParameters = Annotated[list[FiniteNumber], Field(min_length=8, max_length=8)]
 NonemptyName = Annotated[str, Field(min_length=1)]
 TendonNames = NonemptyName | Annotated[list[NonemptyName], Field(min_length=1)]
+TendonPoint2D = ThreeNumbers | tuple[
+    FiniteNumber, FiniteNumber, NonnegativeNumber, Annotated[int, Field(strict=True, ge=0, le=1)],
+]
+TendonElementIds = list[Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]]
 FunctionReference = tuple[NonemptyName, FiniteNumber]
 # 时间-数值曲线（徐变/收缩函数）；qtmodel 2.9 起空表在客户端即被拒绝
 CurvePoints = Annotated[list[TwoNumbers], Field(min_length=1)]
@@ -66,12 +70,12 @@ ModelDataKind = Literal[
     "effective_widths", "reinforcement", "structure_groups", "group_elements", "group_nodes",
     "load_cases", "nodal_force_loads", "nodal_displacement_loads", "beam_element_loads",
     "plate_element_loads", "initial_tension_loads", "cable_length_loads", "pre_stress_loads",
-    "node_masses", "tendon_properties", "deviation_parameters", "deviation_loads", "stages",
+    "node_masses", "tendon_properties", "tendon_material_statistics", "deviation_parameters", "deviation_loads", "stages",
     "stage_elements", "stage_nodes", "stage_groups", "summary", "analysis_context",
     "project_metadata", "check_context", "structure_group_summaries",
     "material_summaries", "material_detail", "load_case_summaries", "load_case_detail",
     "load_combination_summaries", "load_combination_detail", "construction_stage_summaries",
-    "element_section", "spans",
+    "element_section", "spans", "taper_section_groups",
 ]
 EntitySearch = Literal[
     "node_at_point", "elements_at_point", "elements_by_material", "elements_by_section",
@@ -83,6 +87,7 @@ SpecialResultKind = Literal[
     "elastic_link_force", "constraint_equation_force", "cable_element_length",
 ]
 CheckDataKind = Literal[
+    "edit_readiness", "load_combinations", "reinforceable_sections",
     "stress", "solve_status", "case", "basic_info", "materials", "load_table",
     "section_property", "element_table", "reinforcement", "stirrups", "shear_stirrup",
     "torsion_stirrup", "vertical_prestress", "tendon_section", "normal_section_bearing_setting",
@@ -249,7 +254,7 @@ class DataResult(MessageResult):
 
 
 class ConnectionResult(MessageResult):
-    connection_status: str = Field(description="Backend connection state, for example connected or software_not_running.")
+    connection_status: str = Field(description="Backend connection state, for example connected, server_busy or software_not_running.")
     connected: bool = Field(description="Whether the bridge endpoint was reached.")
     compatible: bool | None = Field(description="Version compatibility reported by the backend, or null if unknown.")
     client: dict[str, Any] = Field(description="Client package version and endpoint diagnostics.")

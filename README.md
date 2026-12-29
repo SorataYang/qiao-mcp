@@ -70,11 +70,42 @@ Support overrides preserve omitted coordinate/additional settings. Supplying
 `extra_parameters` enables them unless `extra_enabled=False` explicitly clears
 them; this behavior also applies to older SDKs that support these options.
 
+### Unreleased support for qtmodel 2.10.1
+
+The development lock uses qtmodel 2.10.1. The catalog still has 156 operations.
+Check the installed signatures with `list_qtmodel_api`, then call
+`call_qtmodel_api(api_object="mdb", method="get_capabilities")` on supporting
+builds. Use `get_model_status` to check permissions in the current project.
+
+- `create_tendon_2d` accepts `[x, z, radius, follow_bottom]` points (0 or 1)
+  or a matching `vertical_bot_flags` list. Pass `relevant_element_ids` for a
+  straight tendon following the slab. An explicit `[]` clears custom associations.
+- `get_model_data(kind="tendon_material_statistics", name="T1")` returns the
+  selected tendon's totals with native weight in N. Omit `name` for all tendons.
+  Use `kind="taper_section_groups"` for the original tapered group definitions.
+- `get_check_data` accepts `edit_readiness`, `load_combinations` and
+  `reinforceable_sections`. Pass an exact `section_id_name` such as `"8-J"`
+  to `add_parametric_reinforcement(section_id=...)` without a separate end.
+  `setup_concrete_check(import_forces=False, ...)` creates only the definition.
+- Gateway batches for nodes, parameterized sections and tendons default to
+  `dry_run=True`. Review the plan, retain the `plan_id` where supported and use
+  `dry_run=False` to write. The SDK manages the commit. Inspect the receipt and
+  readback before any retry. For `mdb.update_taper_section_group` specify
+  `dry_run=True` and for `cdb.auto_generate_check_load_combinations` specify
+  `preview=True` explicitly. Both of these methods default to writing.
+- Headless QiaoTong mode can be enabled via `QIAOTONG_HEADLESS=1` (with
+  optional `QIAOTONG_HEADLESS_EXE`, `QIAOTONG_HEADLESS_PORT`,
+  `QIAOTONG_HEADLESS_TIMEOUT`, `QIAOTONG_HEADLESS_LOG_DIR`,
+  `QIAOTONG_HEADLESS_SHOW_CONSOLE`, `QIAOTONG_HEADLESS_REUSABLE`) or
+  `qiao-mcp --headless [--headless-exe ...]`. Startup is lazy on first backend
+  access, bound to a dedicated single worker thread, and closed automatically
+  when the MCP server exits.
+
 ### 0.7.0: MCPServer migration, discovery and durable jobs
 
 Version 0.7.0 migrates to MCP SDK 2.3.0's `MCPServer`, adds compact on-demand
 discovery and durable analysis/check jobs, and retains direct legacy calls.
-Locked installs use the published qtmodel 2.9.8. Full global/construction settings
+The 0.7.0 release locked qtmodel to 2.9.8. Full global/construction settings
 and live-load tracking require matching desktop capabilities. Complete track and
 reinforcement replacement remain unavailable without their desktop contracts;
 HS20 payload support does not establish native solver-export support.
@@ -308,7 +339,7 @@ changes. See [Backend Selection](./INTEGRATION_GUIDE.md#后端选择-backend-sel
 - [uv](https://docs.astral.sh/uv/) package manager
 - MCP Python SDK `>=2.3.0,<2.4` (installed by `uv sync`; locked to 2.3.0).
   The server uses `MCPServer`; existing discovery/domain/flat catalogs remain compatible.
-- `qtmodel` 2.6.3 – 2.9.x, except 2.9.0 (installed by `uv sync`; 2.9.8 is the current lock)
+- `qtmodel>=2.6.3,!=2.9.0,<2.11` (`uv sync --locked` installs 2.10.1 in this checkout)
 - QiaoTong software running when calling backend model, analysis, or visualization operations
   (see [Compatibility](#compatibility) for which versions pair with which)
 
@@ -469,6 +500,7 @@ where it belongs: in the dependency constraint.
 
 | Qiao-MCP           | qtmodel       | QiaoTong software                          |
 |--------------------|---------------|--------------------------------------------|
+| Unreleased        | 2.6.3 – 2.10.x, except 2.9.0 | Locked to 2.10.1. New operations require corresponding desktop capabilities. |
 | 0.7.0             | 2.6.3 – 2.9.x, not 2.9.0 | MCP SDK 2.3; discovery by default, 156 operations and durable jobs |
 | 0.6.0             | 2.6.3 – 2.9.x, not 2.9.0 | Same backend requirements; 15 domain tools with all 153 legacy operations |
 | 0.5.1              | 2.6.3 – 2.9.x, not 2.9.0 | With 2.9.x, QiaoTong must report model state; new commands require server support |
@@ -482,9 +514,8 @@ one-shot bridge workflow tools cannot run on that version. This is an existing
 limitation; use 2.6.4 or later for those workflows (2.9.0 remains excluded).
 The dependency range does not guarantee every new tool on every build: missing
 methods or incompatible parameters fail explicitly before writes. The offline
-suite is run against PyPI 2.6.3, 2.6.4, 2.8.2, 2.9.1, 2.9.2 and 2.9.3, plus the
-upstream 2.9.2 source tree (distinct from the PyPI wheel).
-These tests verify software contracts; complete engineering acceptance remains pending.
+tests cover the previous and current locks, with targeted API checks on 2.9.9
+through 2.9.11. Desktop persistence and engineering results require separate testing.
 qtmodel 2.9.3 explicitly rejects historical check-snapshot and planned-lane add/update routes with `API_NOT_OPEN`;
 a method appearing in the SDK catalog does not prove that its desktop route exists.
 
@@ -536,8 +567,7 @@ BS axle-force units also remain unconfirmed upstream.
   individual directions; omitted directions use `mass`, whose default is zero.
 - `mass_rm` is removed. Specify the intended rotational inertia axis with
   `rot_x`, `rot_y` or `rot_z`; do not mechanically rename the old parameter.
-- Unequal directional masses require an SDK with `mass_xyz` support (the supported
-  PyPI 2.9 builds are 2.9.1 and 2.9.2). Older builds reject them before writing.
+- Unequal directional masses require `mass_xyz` support in the SDK and desktop.
 
 Earlier versions put some translational mass arguments into rotational fields.
 Upgrading the package does not repair existing models: read back previously
@@ -547,7 +577,7 @@ fractional stage durations and the model-state requirements above.
 
 ### Upstream qtmodel 2.9 alignment
 
-The current reference is the upstream 2.9.2 source tree, which differs from the
+The original reference for this section was the upstream 2.9.2 source tree, which differs from the
 PyPI 2.9.2 wheel.
 
 - **Write safety.** A write whose reply is lost raises `CommandOutcomeUnknownError`

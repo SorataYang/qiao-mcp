@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
+### Added
+
+- Support bottom-following 2D tendons, associated beam IDs, tendon material
+  statistics and original tapered section group definitions.
+- Query check edit readiness, load combinations and reinforceable sections.
+  Accept full section IDs in parametric reinforcement and allow definition-only
+  case creation with `import_forces=False` on supporting desktops.
+- Support environment- and CLI-driven headless QiaoTong mode
+  (`QIAOTONG_HEADLESS=1` / `qiao-mcp --headless`) with lazy startup on a
+  dedicated single worker thread, safe shutdown on server exit, and session
+  routing for sync tools, async solves, durable jobs and MCP resources.
+
+### Changed
+
+- Lock qtmodel to 2.10.1 and extend the dependency range to `<2.11`.
+  The existing 156 operations and three catalog layouts remain available.
+- Distinguish a busy desktop from an absent server in edit diagnostics.
+
+### Fixed
+
+- Prevent previews and SDK-managed batches from committing pending work a
+  second time. Check write permissions, model identity and batch outcomes.
+  Report unconfirmed writes without replaying them.
+- Respect desktop checking permissions and distinguish automatic combination
+  previews from writes. Keep process launch, Python callbacks and transaction
+  management outside the JSON gateway.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
@@ -645,7 +674,8 @@ also remain unconfirmed upstream.
 - Solve and query tools for structural analysis results
 - Generic API gateway for qtmodel methods not yet wrapped
 
-[Unreleased]: https://github.com/SorataYang/qiao-mcp/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/SorataYang/qiao-mcp/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/SorataYang/qiao-mcp/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SorataYang/qiao-mcp/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SorataYang/qiao-mcp/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/SorataYang/qiao-mcp/compare/v0.5.0...v0.5.1

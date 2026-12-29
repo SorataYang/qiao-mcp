@@ -4,7 +4,7 @@ import json
 from typing import get_args
 
 import pytest
-from conftest import run_async_tool, tool_fns
+from conftest import ready_model_state, run_async_tool, tool_fns
 
 from qiao_mcp.tools.checking import register_checking_tools
 from qiao_mcp.tools.envelope import ToolError
@@ -17,20 +17,68 @@ def test_every_check_query_binds_to_real_sdk(fake_provider, monkeypatch, kind):
     from qtmodel.core.qt_server import QtServer
 
     requests = []
+    responses = {
+        "edit_readiness": {"ready": True, "can_import_forces": False, "required_actions": []},
+        "load_combinations": [{"name": "强度", "kind": 1, "entries": [{"name": "温度", "factors": [1.2, 1]}]}],
+        "reinforceable_sections": [{"section_id_name": name} for name in ("1", "8-J", "G7-2")],
+    }
 
     def reply(command="", header="", **kwargs):
         requests.append((header, json.loads(command) if command else {}))
-        return "[]"
+        return json.dumps(responses.get(kind, []))
 
     monkeypatch.setattr(QtServer, "send_command", staticmethod(reply))
     fake_provider._cdb = qtmodel.cdb
     functions = tool_fns(register_checking_tools, fake_provider)
-    functions["get_check_data"](kind=kind)
+    additions = {
+        "edit_readiness": ("get_check_edit_readiness", "GET-CHECK-EDIT-READINESS"),
+        "load_combinations": ("get_check_load_combinations", "GET-LOAD-COMBINATION-DEFINITIONS"),
+        "reinforceable_sections": ("get_reinforceable_sections", "GET-REINFORCEABLE-SECTIONS"),
+    }
+    if kind in additions and not hasattr(qtmodel.cdb, additions[kind][0]):
+        with pytest.raises(ToolError, match=additions[kind][0]) as error:
+            functions["get_check_data"](kind=kind)
+        assert "未知查询类型" not in str(error.value)
+        assert requests == fake_provider._mdb.calls == []
+        return
+    result = functions["get_check_data"](kind=kind)
     assert len(requests) == 1
+    if kind in additions:
+        assert requests[0][0] == additions[kind][1]
+        assert result["data"] == responses[kind]
+    if kind == "load_combinations":
+        assert requests[0][1]["family"] == "check"
     assert requests[0][0].startswith("GET-")
     assert fake_provider._mdb.calls == []
     if kind not in {"stress", "load_table", "case", "shear_stirrup", "torsion_stirrup"}:
         assert not ({"name", "element_id", "stress_type", "combine_type"} & requests[0][1].keys())
+
+
+@pytest.mark.parametrize("kind", ["edit_readiness", "load_combinations", "reinforceable_sections"])
+def test_check_input_queries_use_same_permissions_as_gateway(fake_provider, kind):
+    state = ready_model_state()
+    state["model_state"]["capabilities"]["check_model"] = False
+    fake_provider.get_model_state = lambda: state
+    with pytest.raises(ToolError, match="check_model"):
+        tool_fns(register_checking_tools, fake_provider)["get_check_data"](kind=kind)
+    with pytest.raises(RuntimeError, match="check_model"):
+        fake_provider.call_api("cdb", fake_provider._CHECK_QUERY_METHODS[kind])
+    assert fake_provider._cdb.calls == fake_provider._mdb.calls == []
+
+
+@pytest.mark.parametrize("kind,reply", [
+    ("edit_readiness", {"ready": True}), ("edit_readiness", {"ready": "false", "can_import_forces": True}),
+    ("load_combinations", ""), ("load_combinations", {}),
+    ("reinforceable_sections", [{"section_id_name": 8}]), ("reinforceable_sections", [None]),
+])
+def test_invalid_check_responses_are_not_empty_success(fake_provider, kind, reply):
+    method = fake_provider._CHECK_QUERY_METHODS[kind]
+    setattr(fake_provider._cdb, method, lambda: reply)
+    with pytest.raises(ToolError, match="invalid response"):
+        tool_fns(register_checking_tools, fake_provider)["get_check_data"](kind=kind)
+    with pytest.raises(RuntimeError, match="invalid response"):
+        fake_provider.call_api("cdb", method)
+    assert fake_provider._mdb.calls == []
 
 
 def test_case_query_passes_only_its_supported_name(fake_provider, monkeypatch):

@@ -220,13 +220,12 @@ TOOL_DOMAINS = (
         stage without deleting their definitions. remove_construction_stage removes
         stages subject to API self-weight/alert/combination dependency checks;
         refusal leaves the model unchanged. merge_operation_stage and supplied
-        sub_steps require construction_stage_definition=1 and are unavailable
-        on the current restricted API. Full stage definitions can be read via
+        sub_steps require construction_stage_definition=1 on the connected
+        desktop. Full stage definitions can be read via
         call_qtmodel_api using mdb.get_construction_stage_definition(stage_id=...).
         Ordinary updates read the target first and reject existing sub_steps
         (STAGE_SUBSTEPS_UPDATE_UNAVAILABLE) or unavailable readback
-        (STAGE_UPDATE_READBACK_UNAVAILABLE) before writing. The desktop API's
-        sub-step clearing defect remains unresolved. Legacy track-geometry combinations
+        (STAGE_UPDATE_READBACK_UNAVAILABLE) before writing. Legacy track-geometry combinations
         (TrackGeometryLoadCombinations) are outside this acceptance scope.
         Existing combination dependency checks still apply.
         set_self_weight_stage
@@ -407,12 +406,14 @@ TOOL_DOMAINS = (
         snapshots and current concrete-checking context (管理模型检算定义及当前检算窗口).
 
         Model snapshot operations manage check materials/cases, reinforcement and
-        stirrups using complete native definitions. setup_concrete_check imports
-        an existing concrete case; check-context operations configure combinations,
+        stirrups using complete native definitions. setup_concrete_check creates
+        a case and imports forces by default. Use import_forces=False for a
+        definition only. Check-context operations configure combinations,
         reinforcement, stirrups and analysis options, and manage_check_case_file
         opens/saves separate check files. run_concrete_check imports the named
-        case and executes verification. get_check_data reads context definitions,
-        settings or computed checking results. Use edit_properties for structural
+        case and executes verification. get_check_data reads edit readiness,
+        combinations, reinforceable sections, settings or computed checking results.
+        Use edit_properties for structural
         materials/sections and analyze_model for the structural solve.
 
         request.operation selects the namespace, units and replacement behavior.

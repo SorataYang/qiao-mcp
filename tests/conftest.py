@@ -130,7 +130,9 @@ def reviewed_qtmodel_version():
     from packaging.version import Version
 
     installed = Version(version("qtmodel"))
-    assert str(installed) in {"2.9.3", "2.9.5", "2.9.6", "2.9.7", "2.9.8", "2.9.9"}, (
+    assert str(installed) in {
+        "2.9.3", "2.9.5", "2.9.6", "2.9.7", "2.9.8", "2.9.9", "2.9.10", "2.9.11", "2.10.1",
+    }, (
         f"Unreviewed qtmodel test contract: {installed}"
     )
     assert Version(qtmodel.__version__) == installed, "SDK source and installed metadata must agree"

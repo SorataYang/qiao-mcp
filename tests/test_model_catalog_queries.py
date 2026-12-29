@@ -28,6 +28,39 @@ CATALOGS = [
 ]
 
 
+@pytest.mark.parametrize("kind,method,reply", [
+    ("taper_section_groups", "get_tapper_section_groups", {}),
+    ("taper_section_groups", "get_tapper_section_groups", ["not a definition"]),
+    ("tendon_material_statistics", "get_tendon_material_statistics", []),
+    ("tendon_material_statistics", "get_tendon_material_statistics", {"summary": {}}),
+])
+def test_invalid_model_responses_are_not_empty_success(fake_provider, kind, method, reply):
+    setattr(fake_provider._mdb, method, Mock(return_value=reply))
+    with pytest.raises(ToolError, match="invalid response"):
+        tool_fns(register_query_tools, fake_provider)["get_model_data"](kind=kind)
+    assert fake_provider._mdb.calls == []
+
+
+def test_native_taper_group_codes_survive_pagination(qtmodel_wire, monkeypatch):
+    from qtmodel.core.qt_server import QtServer
+
+    provider, requests = qtmodel_wire
+    query = tool_fns(register_query_tools, provider)["get_model_data"]
+    if not hasattr(provider._mdb, "get_tapper_section_groups"):
+        with pytest.raises(ToolError, match="get_tapper_section_groups"):
+            query(kind="taper_section_groups")
+        assert requests == []
+        return
+    groups = [{"name": "A", "ids": [1]}, {"name": "B", "ids": [2, 3], "parameter_info": {"H": "1,2,I,0"}}]
+    send = Mock(return_value=json.dumps(groups))
+    monkeypatch.setattr(QtServer, "send_command", send)
+    result = query(kind="taper_section_groups", offset=1, limit=1)
+    send.assert_called_once()
+    assert send.call_args.kwargs["header"] == "GET-TAPPER-SECTION-GROUPS"
+    assert result["data"] == [groups[1]]
+    assert result["pagination"]["total"] == 2
+
+
 def query_args(kind, options):
     args = {"kind": kind}
     if kind.endswith("_detail") or kind == "element_section":

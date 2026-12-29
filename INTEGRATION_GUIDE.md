@@ -249,7 +249,8 @@ Set the BRIDGE_PROVIDER environment variable to one of these.
 
 ### QiaoTong (桥通软件)
 - **必须**: QiaoTong 软件已安装并运行
-- **依赖**: `qtmodel>=2.6.3,!=2.9.0,<2.10`（从 PyPI 自动安装，当前锁定 2.9.2；2.9.0 的建截面校验有缺陷，已排除；上游源码的版本号可能滞后于实际发布内容，见 [兼容性说明](README.zh-CN.md#兼容性对照)）
+- 开发版依赖 `qtmodel>=2.6.3,!=2.9.0,<2.11`，使用 `uv sync --locked` 安装 2.10.1。已发布的 0.7.0 锁定 2.9.8。见[兼容性说明](README.zh-CN.md#兼容性对照)。
+- 用 `list_qtmodel_api` 核对签名。支持时通过网关调用 `mdb.get_capabilities` 查询桌面能力，再用 `get_model_status` 核对工程权限。批量更新由 SDK 提交，切勿追加 `update_model`。
 - **连接**: MCP 通过 `qtmodel` Python API 连接到运行中的 QiaoTong 软件
 
 **如果软件未运行:**

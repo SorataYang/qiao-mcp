@@ -18,6 +18,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from qiao_mcp.headless import HeadlessConfig, HeadlessSessionManager
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.stage_contract import validate_stage_input
 
@@ -42,6 +43,7 @@ class QtModelProvider(BridgeProvider):
     # 没有这两个默认值，那些实例一调 is_available() 就 AttributeError。
     _probe_cache: dict[str, Any] | None = None
     _probe_at: float = 0.0
+    _headless: HeadlessSessionManager | None = None
     _bound_model_instance: ContextVar[str | None] = ContextVar(
         "qiao_mcp_bound_model_instance", default=None,
     )
@@ -52,22 +54,83 @@ class QtModelProvider(BridgeProvider):
         "qiao_mcp_operation_snapshot", default=None,
     )
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        headless: HeadlessConfig | HeadlessSessionManager | bool | None = None,
+    ):
         """Initialize the qtmodel provider and bind the qtmodel API objects.
 
         只做 import 与绑定，**不做**网络探测：MCP server 在 import 期就构造
         provider，而探测最坏要枚举 461 个候选端口（psutil 在 macOS 上常因
         AccessDenied 回退到逐端口连接），不能让 server 启动同步等待。
         真实连通性由 is_available() 惰性探测并缓存。
+        无界面模式同样惰性启动，不在构造期拉起 Qiaotong.exe。
         """
-        self._mdb = None
-        self._odb = None
-        self._cdb = None
+        self._mdb: Any = None
+        self._odb: Any = None
+        self._cdb: Any = None
         self._available = False
         self._unavailable_reason = ""
         self._probe_cache: dict[str, Any] | None = None
         self._probe_at = 0.0
+        self._headless: HeadlessSessionManager | None = None
+        if isinstance(headless, HeadlessSessionManager):
+            self._headless = headless
+        elif isinstance(headless, HeadlessConfig):
+            self._headless = HeadlessSessionManager(headless)
+        elif headless is True:
+            self._headless = HeadlessSessionManager(HeadlessConfig())
+        elif headless is None:
+            config = HeadlessConfig.from_env()
+            if config is not None:
+                self._headless = HeadlessSessionManager(config)
         self._try_import()
+
+    @property
+    def is_headless(self) -> bool:
+        """Whether this provider routes backend calls to a managed headless session."""
+        return self._headless is not None
+
+    def configure_headless(self, config: HeadlessConfig | HeadlessSessionManager) -> None:
+        """Configure headless mode before any session has started (e.g. from CLI args)."""
+        if self._headless is not None:
+            self._headless.close()
+        self._headless = (
+            config
+            if isinstance(config, HeadlessSessionManager)
+            else HeadlessSessionManager(config)
+        )
+        self._probe_cache = None
+        self._probe_at = 0.0
+
+    def run_in_session(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Route work to its owner thread. Local-only operations need no running process."""
+        manager = self._headless
+        if manager is None:
+            return fn(*args, **kwargs)
+        return manager.run(fn, *args, **kwargs)
+
+    async def run_in_session_async(
+        self, fn: Callable[..., Any], *args: Any, **kwargs: Any,
+    ) -> Any:
+        """Run fn on the headless session thread from async code without copying ContextVars."""
+        manager = self._headless
+        if manager is None:
+            return fn(*args, **kwargs)
+        return await manager.run_async(fn, *args, **kwargs)
+
+    def close(self) -> None:
+        """Release any managed headless QiaoTong process."""
+        manager = self._headless
+        if manager is not None:
+            manager.close()
+            self._probe_cache = None
+
+    def _ensure_headless_ready(self) -> None:
+        manager = self._headless
+        if manager is not None:
+            manager.require_session_on_worker()
 
     def _try_import(self):
         """Import qtmodel and bind mdb/odb/cdb.
@@ -97,6 +160,11 @@ class QtModelProvider(BridgeProvider):
                     "(qtmodel 导入失败，请安装完整发行版并检查缺失的模块或依赖)"
                 )
         except Exception as e:
+            if self.is_headless:
+                # Diagnosing an adapter import must not trigger a desktop handshake.
+                self._available = False
+                self._unavailable_reason = f"Headless qtmodel import failed ({type(e).__name__}: {e})."
+                return
             # qtmodel is installed but QiaoTong software is likely not running.
             # qtmodel 2.6 起能区分"软件未启动"与"桥通 API 版本不匹配"，
             # 后者要求用户升级软件而非启动软件，必须分开告知。
@@ -135,9 +203,8 @@ class QtModelProvider(BridgeProvider):
         注意各版本可返回的状态并不相同：
         - 2.6/2.7：connected / version_mismatch（桥通 API 版本与 qtmodel 不精确
           相符）/ software_not_running。
-        - 2.8.2 起：**version_mismatch 已被移除**，探测到桥通即返回
-          connected 且 compatible 恒为 True，只余 connected /
-          software_not_running 两态。跨版本混用不再被拦下。
+        - 2.8.2 起移除精确版本握手。新版还会区分已发现端口但响应超时的
+          server_busy，以及已连接但暂时不能读取模型状态的 ui_busy。
 
         故调用方不可假定 version_mismatch 仍会出现；判定可用性请用
         is_available() 的 connected + compatible 组合，它对两代行为都成立。
@@ -156,7 +223,9 @@ class QtModelProvider(BridgeProvider):
             }
 
         probe = getattr(QtServer, "get_connection_status", None)
-        if probe is None:
+        if not callable(probe):
+            if self.is_headless:
+                return self._unsupported_headless_probe("get_connection_status")
             # qtmodel < 2.6：无握手 API，只能回报本地探测结果
             return {
                 "status": "unknown",
@@ -170,17 +239,54 @@ class QtModelProvider(BridgeProvider):
                 "client": {"qtmodel_version": self.version},
             }
 
-        try:
-            return self._retry_disconnected_probe(probe)
-        except Exception as e:
-            return {
-                "status": "probe_failed",
-                "connected": False,
-                "compatible": None,
-                "message": f"探测桥通服务失败（{type(e).__name__}: {e}）。",
-                "action": "确认桥通软件已启动，并检查 QIAOTONG_HTTP_URL 是否指向正确端口。",
-                "client": {"qtmodel_version": self.version},
-            }
+        def _query() -> dict[str, Any]:
+            if self._headless is not None:
+                try:
+                    self._headless.ensure_session()
+                except Exception as e:
+                    return {
+                        "status": "headless_start_failed",
+                        "connected": False,
+                        "compatible": None,
+                        "message": f"无界面桥通会话不可用（{type(e).__name__}: {e}）。",
+                        "action": (
+                            "确认 QIAOTONG_HEADLESS_EXE 指向支持 --no-gui 的配套 Qiaotong.exe，"
+                            "且本机已完成桥通授权验证。"
+                        ),
+                        "client": {
+                            "qtmodel_version": self.version,
+                            "headless": self._headless.diagnostics(),
+                        },
+                    }
+            try:
+                result = self._retry_disconnected_probe(probe)
+            except Exception as e:
+                return {
+                    "status": "probe_failed",
+                    "connected": False,
+                    "compatible": None,
+                    "message": f"探测桥通服务失败（{type(e).__name__}: {e}）。",
+                    "action": (
+                        "确认无界面桥通进程正常运行。"
+                        if self._headless is not None
+                        else "确认桥通软件已启动，并检查 QIAOTONG_HTTP_URL 是否指向正确端口。"
+                    ),
+                    "client": {
+                        "qtmodel_version": self.version,
+                        **(
+                            {"headless": self._headless.diagnostics()}
+                            if self._headless is not None
+                            else {}
+                        ),
+                    },
+                }
+            if self._headless is not None and isinstance(result, dict):
+                client = dict(result.get("client") or {})
+                client["headless"] = self._headless.diagnostics()
+                result = {**result, "client": client}
+            return result
+
+        return self.run_in_session(_query)
 
     @staticmethod
     def _retry_disconnected_probe(probe: Callable[[], Any]) -> Any:
@@ -201,6 +307,16 @@ class QtModelProvider(BridgeProvider):
             return probe()
         return result
 
+    @staticmethod
+    def _unsupported_headless_probe(method: str) -> dict[str, Any]:
+        return {
+            "status": "headless_sdk_unsupported",
+            "connected": False,
+            "compatible": None,
+            "message": f"HEADLESS_SDK_UNSUPPORTED: 当前 qtmodel 缺少 {method}，无法确认无界面会话。",
+            "action": "请安装支持无界面模式的 qtmodel 和配套桥通。",
+        }
+
     def get_model_state(self) -> dict[str, Any]:
         """Return the bridge-owned lifecycle and operation-capability snapshot.
 
@@ -210,9 +326,8 @@ class QtModelProvider(BridgeProvider):
           版本号无关：PyPI 上的 2.8.2 wheel（2026-08-20）是从上游 340e94e 打包的，
           该分支早于模型状态特性（67e2f03，2026-08-21）合入（5f4f4eb），因此没有
           这个方法；而上游源码（如 fb19a6a）仍标 2.8.2 却已带上它。同一个版本号
-          下两种 qtmodel 并存，只能按能力探测、不能按版本判断。守卫能力不存在
-          谈不上"状态未知"——沿用 2.6.x 的行为放行即可，否则装着 PyPI wheel 的
-          用户一升级 qiao-mcp 就把全部工具锁死。
+          下两种 qtmodel 并存，只能按能力探测、不能按版本判断。仅桌面模式沿用
+          旧版放行行为。无界面模式缺少该接口时拒绝操作，避免误连桌面。
         - ``state_unknown``：qtmodel 有该 API，但**桥通**没在握手里给 model_state
           （桥通版本偏旧）。此时守卫可用而状态确实未知，必须 fail closed：
           2.8.2 已删除版本握手，这条阻断是"桥通太旧"的唯一信号。
@@ -231,7 +346,9 @@ class QtModelProvider(BridgeProvider):
             }
 
         probe = getattr(QtServer, "get_model_state", None)
-        if probe is None:
+        if not callable(probe):
+            if self.is_headless:
+                return self._unsupported_headless_probe("get_model_state")
             return {
                 "status": "guard_unavailable",
                 "connected": self._available,
@@ -245,21 +362,29 @@ class QtModelProvider(BridgeProvider):
                     "（2.9.0 起的 PyPI 正式发布，或上游源码 ≥ 5f4f4eb）并同步升级桥通。"
                 ),
             }
-        try:
-            result = self._retry_disconnected_probe(probe)
-            return result if isinstance(result, dict) else {
-                "status": "state_unknown",
-                "message": "qtmodel 返回了无效的模型状态。",
-                "action": "请升级 qtmodel 和桥通软件。",
-            }
-        except Exception as e:
-            return {
-                "status": "probe_failed",
-                "connected": False,
-                "compatible": None,
-                "message": f"探测模型状态失败（{type(e).__name__}: {e}）。",
-                "action": "确认桥通软件已启动并重试。",
-            }
+        def _query_state() -> dict[str, Any]:
+            try:
+                self._ensure_headless_ready()
+                result = self._retry_disconnected_probe(probe)
+                return result if isinstance(result, dict) else {
+                    "status": "state_unknown",
+                    "message": "qtmodel 返回了无效的模型状态。",
+                    "action": "请升级 qtmodel 和桥通软件。",
+                }
+            except Exception as e:
+                return {
+                    "status": "probe_failed",
+                    "connected": False,
+                    "compatible": None,
+                    "message": f"探测模型状态失败（{type(e).__name__}: {e}）。",
+                    "action": (
+                        "确认无界面桥通会话已就绪并检查 QIAOTONG_HEADLESS_EXE 配置。"
+                        if self._headless is not None
+                        else "确认桥通软件已启动并重试。"
+                    ),
+                }
+
+        return self.run_in_session(_query_state)
 
     def get_model_edit_readiness(self) -> dict[str, Any]:
         """Read edit preparation diagnostics without requiring edit permission."""
@@ -271,6 +396,11 @@ class QtModelProvider(BridgeProvider):
                 "action": "请安装支持该 API 的 qtmodel；不要据此尝试修改模型。",
             }
         connection = self.get_connection_status()
+        server = connection.get("server") or {}
+        if connection.get("status") == "server_busy" or server.get("ui_busy") is True:
+            return {"status": "server_busy" if not connection.get("connected") else "ui_busy",
+                    "connection": connection, "message": connection.get("message"),
+                    "action": connection.get("action")}
         if connection.get("status") == "probe_failed":
             return {"status": "probe_failed", "connection": connection,
                     "message": "连接探测失败，编辑就绪状态未知。"}
@@ -278,7 +408,7 @@ class QtModelProvider(BridgeProvider):
             return {"status": "not_connected", "connection": connection,
                     "message": "桥通连接不可用，编辑就绪状态未知。"}
         try:
-            result = self._parse(method())
+            result = self._parse(self.run_in_session(method))
         except NotImplementedError as e:
             return {"status": "server_unsupported", "message": str(e),
                     "action": "请升级桥通以支持编辑就绪诊断。"}
@@ -297,7 +427,7 @@ class QtModelProvider(BridgeProvider):
     def ensure_operation_allowed(self, operation: str) -> None:
         """Fail closed when the current bridge state rejects an MCP operation.
 
-        唯一的放行例外是 guard_unavailable——所装 qtmodel 没有 get_model_state
+        唯一的放行例外是桌面模式下的 guard_unavailable——所装 qtmodel 没有 get_model_state
         （PyPI 2.8.2 wheel 及更早版本），守卫能力缺失不等于状态危险，按 2.6.x 的
         旧行为放行（否则这些用户升级 qiao-mcp 后每个工具都会被锁死）。
         桥通侧的 state_unknown 仍 fail closed。
@@ -308,6 +438,8 @@ class QtModelProvider(BridgeProvider):
         checking = self._checking_snapshot.get()
         result = checking[1] if checking is not None and checking[0] == id(self) else self.get_model_state()
         if result.get("status") == "guard_unavailable":
+            if self.is_headless:
+                raise RuntimeError(self._unsupported_headless_probe("get_model_state")["message"])
             return
 
         state = result.get("model_state")
@@ -340,9 +472,12 @@ class QtModelProvider(BridgeProvider):
             raise RuntimeError(f"未知的模型操作类型：{operation}")
 
         capabilities = state.get("capabilities")
-        allowed = isinstance(capabilities, dict) and capabilities.get(capability) is True
-        if allowed:
-            return
+        if isinstance(capabilities, dict) and capabilities.get(capability) is True:
+            if operation != "check_write" or "modify_check_data" not in capabilities:
+                return
+            capability = "modify_check_data"
+            if capabilities[capability] is True:
+                return
 
         raise RuntimeError(
             "桥通当前状态不允许该操作："
@@ -464,7 +599,12 @@ class QtModelProvider(BridgeProvider):
             probe = getattr(QtServer, "get_connection_status", None)
             if probe is None:
                 return None
-            status = probe()
+
+            def _do_probe() -> Any:
+                self._ensure_headless_ready()
+                return probe()
+
+            status = self.run_in_session(_do_probe)
         except Exception:
             return None
         if not isinstance(status, dict):
@@ -491,7 +631,7 @@ class QtModelProvider(BridgeProvider):
             return False
         status = self._probe_connection()
         if status is None:
-            return True  # 无从判断，保持乐观
+            return not self.is_headless  # 只在旧版桌面模式下沿用无探测接口的兼容行为
         # compatible is False 只可能来自 2.6/2.7 的 version_mismatch（connected=True
         # 但版本不符，同样不可用）；2.8.2 起该状态已不存在，compatible 恒为 True，
         # 此处的 `is not False` 对两代都成立，故无需按版本分支。
@@ -533,8 +673,8 @@ class QtModelProvider(BridgeProvider):
         CORRECT approach:
         • One-shot bridge (一次成桥): create one stage with add_construction_stage
           and activate its structure groups with weight_stage_id=1. Stage merging
-          requires construction_stage_definition=1 and is unavailable on the
-          current restricted API. No self-weight load case is needed.
+          requires construction_stage_definition=1 on the connected desktop.
+          No self-weight load case is needed.
         • Staged construction: use set_self_weight_stage(stage_name, structure_group_name,
           weight_stage_id) to choose the stage that carries each group's self-weight
           (weight_stage_id: 0=none, 1=this stage, n=stage n).
@@ -578,15 +718,31 @@ class QtModelProvider(BridgeProvider):
         • Deformation: {node_id, dx, dy, dz, rx, ry, rz} — lowercase, meters/radians
         • Force: {element_id, force_i: {Fx,Fy,Fz,Mx,My,Mz}, force_j: {...}} — nested, kN/kN·m
         • Access fields like: result['dz'] for displacement, result['force_i']['My'] for moment
+        """ + (
+            """
+        ### Headless Mode (无界面模式)
+        This server manages a dedicated headless QiaoTong process (`--no-gui`).
+        • Never overwrite an existing `.bfmd`: `save_model_file` must target a new path.
+        • In strict mode, save the committed model to a new `.bfmd` before `run_analysis`,
+          and keep `show_view=False`. After a successful solve, the model is locked.
+        • Desktop-only view/screenshot/GUI commands return `HEADLESS_UNSUPPORTED`.
         """
+            if self.is_headless
+            else ""
+        )
 
 
-    def _require_available(self):
-        """Raise error if provider is not available."""
+    def _require_imported(self) -> None:
+        """Local signature inspection only needs the SDK, never a running process."""
         if not self._available:
             raise RuntimeError(
                 f"qtmodel provider unavailable: {self._unavailable_reason}"
             )
+
+    def _require_available(self) -> None:
+        """Ensure SDK work cannot escape a managed headless session."""
+        self._require_imported()
+        self._ensure_headless_ready()
 
     def _optional_mdb_parameter(
         self, method: str, parameter: str, value: Any
@@ -880,27 +1036,43 @@ class QtModelProvider(BridgeProvider):
         "initial", "do_solve", "wait_solve", "prepare_model_edit",
         "post_python_file", "ensure_running", "set_url", "set_version",
         "export_api_help", "export_qt_helper",
+        # Host processes, session-bound work and callbacks have no JSON gateway
+        # lifecycle. Only the owning SDK transaction can roll back its batch.
+        "start_no_gui", "prepare_headless_analysis", "model_transaction",
+        "rollback_pending", "transform_nodes",
     }
-    # 名称不带 get_/query_/calc_ 前缀、却不改模型的 mdb 方法：前四个是纯本地计算
-    # （不连桥通），resolve_node_selection 只在桥通内解析节点条件。按读操作守卫，
-    # 调用后也不提交。未列出的方法一律按写处理（fail closed）。
+    # Reviewed MDB reads without a get_/query_/calc_ prefix.
     _API_MDB_READS = {
         "list_parameter_section_types", "build_parameter_section_copy_spec",
         "build_parameter_section_update_spec", "generate_curve_node_data",
-        "resolve_node_selection",
+        "resolve_node_selection", "list_custom_section_types", "search_api", "describe_api",
+        "to_json", "check_elements", "check_tapper_section", "evaluate_taper_section",
+        "build_taper_section_group_parameter_info", "preview_tendon_2d", "resolve_stage_method",
+        "verify_construction_stages", "verify_element_sections", "verify_tendons",
+    }
+    # These SDK operations default to preview and own the commit and readback.
+    _API_MDB_BATCHES = {
+        "update_nodes", "apply_parameter_section_updates", "patch_tendons",
+        "update_tendons", "transform_tendons",
+    }
+    _API_REINFORCEMENT_TARGETS = {
+        "add_parameter_reinforcement", "add_part_parameter_reinforcement",
+        "add_reinforcement_by_point", "update_reinforcement_by_point",
+        "remove_part_parameter_reinforcement", "remove_section_reinforcement",
     }
     # 桥通把每条 mdb 写命令放进当前复合命令，由 update_model 作为一条可撤销命令提交
     # （2.9 的 delete_model_object 等明确要求调用方提交）。以下工程/文件/视图管理
     # 命令不进复合命令，调用后不追加提交——close_project 之后更是无模型可提交。
     _API_NO_COMMIT = {
         "update_model", "undo_model", "redo_model", "update_to_pre", "update_to_post",
-        "save_file", "open_file", "close_project", "export_file",
+        "save_file", "save_new_file", "open_file", "close_project", "export_file", "commit_model",
     }
     # These CDB methods edit base-model snapshots, unlike legacy CSAN operations.
     # Keep the list explicit: CDB queries, files and solvers must not commit MDB.
     _API_CDB_MODEL_WRITES = frozenset({
         "set_steel_bar_material_convention", "set_section_reinforcement",
-        "remove_section_reinforcement_by_name", "set_check_stirrup", "set_element_stirrups",
+        "remove_section_reinforcement_by_name", "remove_all_section_reinforcement",
+        "set_check_stirrup", "set_element_stirrups",
         "set_check_material", "remove_check_material", "set_check_case", "remove_check_case_snapshot",
     })
 
@@ -1109,7 +1281,7 @@ class QtModelProvider(BridgeProvider):
         """List callable qtmodel API methods with signatures, filtered by substring."""
         import inspect
 
-        self._require_available()
+        self._require_imported()
         obj = self._resolve_api_object(api_object)
         out = []
         for name in dir(obj):
@@ -1127,11 +1299,101 @@ class QtModelProvider(BridgeProvider):
             out.append({"method": name, "signature": sig})
         return out
 
+    @classmethod
+    def _gateway_dispatch(cls, api_object: str, method: str, kwargs: dict) -> tuple[str, bool]:
+        """Return the required operation and whether MCP must send UPDATE."""
+        if api_object == "mdb":
+            if method == "get_capabilities":
+                return "connection", False
+            if method == "update_to_post":
+                return "view", False
+            if method.startswith(("get_", "query_", "calc_")) or method in cls._API_MDB_READS:
+                return "model_read", False
+            if method in cls._API_MDB_BATCHES:
+                preview = kwargs.get("dry_run", True)
+                if preview is False and kwargs.get("commit") is False:
+                    raise ValueError("commit=False requires a caller-owned SDK transaction outside the gateway")
+                return ("model_read" if preview is True else "model_write"), False
+            if method in {"update_taper_section_group", "update_tapper_section_group"} and kwargs.get("dry_run") is True:
+                return "model_read", False
+            return "model_write", method not in cls._API_NO_COMMIT
+        if api_object == "cdb":
+            if method in cls._API_CDB_MODEL_WRITES:
+                return "model_write", True
+            if method == "update_model":
+                return "model_write", False
+            if method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups",
+                          "get_section_reinforcement_snapshots"}:
+                return "model_read", False
+            if method.startswith(("solve", "run", "do_")):
+                return "check_run", False
+            if method == "get_report_concrete_check_snapshot" and kwargs.get("open_if_needed") is True:
+                return "check_write", False
+            if method.startswith("get_"):
+                return "check_read", False
+            if method == "auto_generate_check_load_combinations":
+                return ("check_read", False) if kwargs.get("preview") is True else ("check_write", True)
+            if method in cls._API_REINFORCEMENT_TARGETS and isinstance(kwargs.get("sec_id"), str):
+                return "check_write", True
+            # Adding with force import commits inside the desktop. Definition-only
+            # additions, case updates and native combinations enqueue commands.
+            commit = method in {
+                "set_check_load_combination_definition", "set_check_combination_setting",
+                "update_concrete_check_case",
+            } or (method == "add_concrete_check_case" and kwargs.get("import_forces") is False)
+            return "check_write", commit
+        if method == "get_report_check_plots":
+            return "check_read", False
+        if method.startswith(("set_", "save_", "plot_", "change_", "display_", "reset_")):
+            return "view", False
+        if any(
+            token in method
+            for token in (
+                "result", "force", "stress", "reaction", "displacement",
+                "modal", "eigen", "period", "vibration", "buckling", "concurrent",
+            )
+        ):
+            return "result_read", False
+        return "model_read", False
+
+    def _check_batch_target(self) -> None:
+        """The SDK creates its own instance scope when starting a batch."""
+        bound = self._bound_model_instance.get()
+        if bound is None:
+            return
+        snapshot = self._mdb.get_model_state()
+        state = snapshot.get("model_state") if isinstance(snapshot, dict) else None
+        if not isinstance(state, dict) or state.get("model_instance_id") != bound:
+            raise RuntimeError("MODEL_INSTANCE_MISMATCH: 批量操作目标已变化或无法确认，未发出写入。")
+        revision = self.get_result_observation()["observed_model_revision"]
+        if revision is not None and revision != state.get("model_revision"):
+            raise RuntimeError("MODEL_REVISION_MISMATCH: 模型已变化，请重新预览批量操作。")
+        if (state.get("capabilities") or {}).get("modify_model") is not True:
+            raise RuntimeError("批量写入前模型已不可编辑，缺少 modify_model 权限。")
+
+    @staticmethod
+    def _check_batch_result(method: str, result: Any, preview: bool) -> None:
+        """Some SDK methods report a failed verification or lost reply as data."""
+        unknown = isinstance(result, dict) and result.get("outcome_unknown")
+        if isinstance(result, dict) and result.get("ok") is True and not unknown:
+            return
+        details = json.dumps(result, ensure_ascii=False, default=str)
+        if preview:
+            raise RuntimeError(f"{method} preview failed (预检未通过，未写入). {details}")
+        prefix = "OUTCOME UNKNOWN: " if unknown else ""
+        raise RuntimeError(
+            f"{prefix}{method} did not confirm success. Inspect the result and model before retrying. "
+            f"Do not replay automatically. {details}"
+        )
+
     def call_api(self, api_object: str, method: str, kwargs: dict | None = None) -> Any:
         """Call a whitelisted qtmodel API method after validating the signature."""
+        return self.run_in_session(self._call_api, api_object, method, kwargs)
+
+    def _call_api(self, api_object: str, method: str, kwargs: dict | None) -> Any:
         import inspect
 
-        self._require_available()
+        self._require_imported()
         obj = self._resolve_api_object(api_object)
         if method.startswith("_") or method in self._API_BLOCKLIST:
             raise ValueError(
@@ -1144,41 +1406,14 @@ class QtModelProvider(BridgeProvider):
                 f"{api_object} has no method '{method}' "
                 f"(方法不存在，可用 list 模式按关键字检索)"
             )
-
-        if api_object == "mdb":
-            if method == "update_to_post":
-                operation = "view"
-            elif method.startswith(("get_", "query_", "calc_")) or method in self._API_MDB_READS:
-                operation = "model_read"
-            else:
-                operation = "model_write"
-        elif api_object == "cdb":
-            if method in self._API_CDB_MODEL_WRITES:
-                operation = "model_write"
-            elif method in {"get_check_material_snapshots", "get_check_case_snapshots", "get_model_stirrups", "get_section_reinforcement_snapshots"}:
-                operation = "model_read"
-            else:
-                operation = "check_run" if method.startswith(("solve", "run", "do_")) else "check_write"
-        elif method.startswith(("set_", "save_", "plot_", "change_", "display_", "reset_")):
-            operation = "view"
-        elif any(
-            token in method
-            for token in (
-                "result", "force", "stress", "reaction", "displacement",
-                "modal", "eigen", "period", "vibration", "buckling",
-                "concurrent",
-            )
-        ):
-            operation = "result_read"
-        else:
-            operation = "model_read"
+        kwargs = kwargs or {}
+        operation, commit = self._gateway_dispatch(api_object, method, kwargs)
         with self.operation_context(
             operation, guard_revision=api_object == "mdb" and method == "undo_model",
             # These SDK routes send a bare path; their desktop payload contract
             # cannot carry model identifiers. Preserve their existing state gate.
             bind_model=not (api_object == "mdb" and method in {"open_file", "save_file", "import_file"}),
         ):
-            kwargs = kwargs or {}
             sig = inspect.signature(fn)
             try:
                 sig.bind(**kwargs)
@@ -1186,15 +1421,23 @@ class QtModelProvider(BridgeProvider):
                 raise ValueError(
                     f"Arguments do not match (参数不匹配): {e}. Real signature (真实签名): {method}{sig}"
                 ) from e
+            # Connection-only calls such as get_capabilities skip the model state probe.
+            self._ensure_headless_ready()
             if api_object == "mdb":
                 self._guard_stage_options(method, kwargs)
-            if (
-                api_object == "mdb"
-                and operation == "model_write"
-                and method not in self._API_NO_COMMIT
-            ) or (api_object == "cdb" and method in self._API_CDB_MODEL_WRITES):
+                if method in {"add_tendon_2d", "update_tendon"}:
+                    kwargs = self._planar_tendon_arguments(sig.parameters, kwargs)
+                if method in self._API_MDB_BATCHES and operation == "model_write":
+                    self._check_batch_target()
+            elif api_object == "cdb" and method in self._API_REINFORCEMENT_TARGETS and commit:
+                self._check_reinforcement_target(kwargs)
+            if commit:
                 return self._execute_model_command(fn, method, kwargs)
-            return self._parse(fn(**kwargs))
+            result = self._parse(fn(**kwargs))
+            self._validate_query_response(method, result)
+            if api_object == "mdb" and (method in self._API_MDB_BATCHES or method == "commit_model"):
+                self._check_batch_result(method, result, preview=operation == "model_read")
+            return result
 
     # ── Model Information ──────────────────────────────────────────────
 
@@ -1321,6 +1564,27 @@ class QtModelProvider(BridgeProvider):
             )
         return result
 
+    @staticmethod
+    def _validate_query_response(method: str, data: Any) -> None:
+        """Keep a missing desktop route or malformed response distinct from an empty list."""
+        if method == "get_check_edit_readiness":
+            valid = isinstance(data, dict) and all(
+                type(data.get(key)) is bool for key in ("ready", "can_import_forces")
+            )
+        elif method == "get_tendon_material_statistics":
+            valid = (isinstance(data, dict) and isinstance(data.get("units"), dict)
+                     and isinstance(data.get("summary"), dict) and "total_weight" in data["summary"])
+        elif method in {"get_taper_section_groups", "get_tapper_section_groups",
+                       "get_check_load_combinations", "get_reinforceable_sections"}:
+            valid = isinstance(data, list) and all(isinstance(row, dict) for row in data)
+            if valid and method == "get_reinforceable_sections":
+                valid = all(isinstance(row.get("section_id_name"), str) and row["section_id_name"].strip()
+                            for row in data)
+        else:
+            return
+        if not valid:
+            raise RuntimeError(f"{method} returned an invalid response (桥通未返回有效数据，请核对接口支持情况)")
+
     def get_model_catalog_data(self, kind: str, **options: Any) -> Any:
         """Read native summaries/details while retaining backend-owned fields."""
         methods = {
@@ -1331,12 +1595,15 @@ class QtModelProvider(BridgeProvider):
             "load_combination_summaries": "get_load_combination_summaries",
             "load_combination_detail": "get_load_combination_detail",
             "construction_stage_summaries": "get_construction_stage_summaries",
+            "tendon_material_statistics": "get_tendon_material_statistics",
+            "taper_section_groups": "get_tapper_section_groups",
             "element_section": "get_element_section", "spans": "get_span_data",
         }
         if kind not in methods:
             raise ValueError(f"Unknown model catalog kind: {kind}")
         self._require_available()
         result = self._query_model(methods[kind], **options)
+        self._validate_query_response(methods[kind], result)
         if result is None or isinstance(result, str):
             raise RuntimeError(f"{methods[kind]} returned no valid model data (未返回有效模型数据)")
         return result
@@ -2225,14 +2492,40 @@ class QtModelProvider(BridgeProvider):
         self._mdb.add_tendon_property(name=name, tendon_type=tendon_type, **kwargs)
         self.update_model()
 
+    @staticmethod
+    def _planar_tendon_arguments(parameters: Mapping, kwargs: dict) -> dict:
+        """Preserve an explicit empty selection and use the desktop's canonical field."""
+        for key in ("relevant_element_ids", "relevant_elements"):
+            ids = kwargs.get(key)
+            if ids is not None and (
+                not isinstance(ids, (list, tuple))
+                or any(type(i) is not int or not 1 <= i <= 2_147_483_647 for i in ids)
+                or len(set(ids)) != len(ids)
+            ):
+                raise ValueError(f"{key} requires distinct positive integer element IDs")
+        # Some desktop builds only read relevant_element_ids, even when the
+        # installed SDK also accepts the older relevant_elements spelling.
+        alias = kwargs.get("relevant_elements")
+        if alias is not None and "relevant_element_ids" in parameters:
+            ids = kwargs.get("relevant_element_ids")
+            if ids is not None and list(ids) != list(alias):
+                raise ValueError("relevant_element_ids conflicts with relevant_elements")
+            kwargs = dict(kwargs)
+            kwargs["relevant_element_ids"] = kwargs.pop("relevant_elements")
+        return kwargs
+
     def add_tendon_2d(self, name: str, property_name: str, **kwargs) -> None:
+        import inspect
+
         self._require_available()
         # The SDK documents +X as the straight-positioning default but sends
         # null, which QiaoTong 26.1.116.1015 dereferences during creation.
         if kwargs.get("position_type", 1) == 1 and kwargs.get("tendon_direction") is None:
             kwargs["tendon_direction"] = (1.0, 0.0, 0.0)
-        self._mdb.add_tendon_2d(name=name, property_name=property_name, **kwargs)
-        self.update_model()
+        kwargs.update(name=name, property_name=property_name)
+        fn = self._validated_method("mdb", "add_tendon_2d", kwargs)
+        kwargs = self._planar_tendon_arguments(inspect.signature(fn).parameters, kwargs)
+        self._execute_model_command(fn, "add_tendon_2d", kwargs)
 
     def add_tendon_3d(self, name: str, **kwargs) -> None:
         self._require_available()
@@ -2992,14 +3285,31 @@ class QtModelProvider(BridgeProvider):
         )
 
     def add_concrete_check_case(
-        self, name: str, standard: int, structure_type: int, group_name: str
+        self, name: str, standard: int, structure_type: int, group_name: str, *, import_forces: bool = True,
     ) -> None:
         self._require_available()
-        self._cdb.add_concrete_check_case(name=name, standard=standard, structure_type=structure_type, group_name=group_name)
+        args = dict(name=name, standard=standard, structure_type=structure_type, group_name=group_name)
+        if import_forces:
+            # Older releases lack the option and perform their own refresh.
+            self._cdb.add_concrete_check_case(**args)
+        else:
+            self.call_api("cdb", "add_concrete_check_case", {**args, "import_forces": False})
 
-    def add_parameter_reinforcement(self, sec_id: int, **kwargs) -> None:
+    def _check_reinforcement_target(self, kwargs: dict) -> None:
+        """Do not let an old desktop reinterpret a full section identifier as a number."""
+        if (kwargs.get("position", 0) != 0 or kwargs.get("tapper_sec_group")
+                or kwargs.get("tapper_interpolation_id", -1) != -1 or kwargs.get("tapper_group_name")):
+            raise ValueError("A complete sec_id cannot be combined with position or taper group selectors")
+        sections = self.get_check_data("reinforceable_sections")
+        if sum(row["section_id_name"] == kwargs["sec_id"] for row in sections) != 1:
+            raise ValueError("Select one exact section_id_name from get_check_data(kind='reinforceable_sections')")
+
+    def add_parameter_reinforcement(self, sec_id: int | str, **kwargs) -> None:
         self._require_available()
-        self._cdb.add_parameter_reinforcement(sec_id=sec_id, **kwargs)
+        if isinstance(sec_id, str):
+            self.call_api("cdb", "add_parameter_reinforcement", {"sec_id": sec_id, **kwargs})
+        else:
+            self._cdb.add_parameter_reinforcement(sec_id=sec_id, **kwargs)
 
     def add_check_stirrup(
         self,
@@ -3067,6 +3377,9 @@ class QtModelProvider(BridgeProvider):
     # 查询：全部为读操作，直接透传 qtmodel 返回值
     _CHECK_QUERY_METHODS = {
         "case": "get_concrete_check_case",
+        "edit_readiness": "get_check_edit_readiness",
+        "load_combinations": "get_check_load_combinations",
+        "reinforceable_sections": "get_reinforceable_sections",
         "basic_info": "get_check_case_basic_info",
         "materials": "get_check_case_material_infos",
         "vertical_prestress": "get_check_case_vertical_prestress_info",
@@ -3089,11 +3402,14 @@ class QtModelProvider(BridgeProvider):
         """按 kind 读取检算数据；kind 到 qtmodel 方法的映射见 _CHECK_QUERY_METHODS。"""
         self._require_available()
         if kind in self._CHECK_QUERY_METHODS:
-            method = getattr(self._cdb, self._CHECK_QUERY_METHODS[kind])
             # Only the case getter accepts a name. The other mapped getters
             # have no model selector parameters; tool defaults are not SDK args.
             params = {"name": kwargs.get("name", "")} if kind == "case" else {}
-            return self._parse(method(**params))
+            name = self._CHECK_QUERY_METHODS[kind]
+            method = self._validated_method("cdb", name, params)
+            result = self._parse(method(**params))
+            self._validate_query_response(name, result)
+            return result
         # 需要参数的查询单独分派
         if kind == "stress":
             return self._parse(self._cdb.get_concrete_check_stress_info(

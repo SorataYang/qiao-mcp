@@ -6,9 +6,10 @@ Provides tools for defining tendon properties, geometries,
 and applying prestress control stresses.
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field, StrictBool
 
 from qiao_mcp.providers import BridgeProvider
 from qiao_mcp.tools.envelope import ToolError, ToolInputError
@@ -17,7 +18,9 @@ from qiao_mcp.tools.schemas import (
     FourNumbers,
     NonnegativeNumber,
     SelectedIds,
+    TendonElementIds,
     TendonNames,
+    TendonPoint2D,
     ThreeNumbers,
 )
 
@@ -117,13 +120,15 @@ def register_tendon_tools(mcp: MCPServer, provider: BridgeProvider):
     def create_tendon_2d(
         name: str,
         property_name: str,
-        control_points: list[ThreeNumbers],
+        control_points: Annotated[list[TendonPoint2D], Field(min_length=2)],
         point_insert: ThreeNumbers,
         num: int = 1,
         line_type: Literal[1, 2] = 1,
         position_type: Literal[1, 2] = 1,
         symmetry: Literal[0, 1, 2] = 2,
         group_name: str = "默认钢束组",
+        vertical_bot_flags: list[StrictBool] | None = None,
+        relevant_element_ids: TendonElementIds | None = None,
     ) -> str:
         """
         Create a 2D tendon defined by profile control points (创建2D钢束/平弯钢束).
@@ -132,9 +137,10 @@ def register_tendon_tools(mcp: MCPServer, provider: BridgeProvider):
         [x, z, r] where r is the fillet radius (0 for sharp points).
         钢束线形位于XZ平面，控制点为 [x, z, r]，r为圆弧半径（0为折点）。
 
-        For bottom-following four-value points or relevant_elements on supporting
-        SDK builds, discover mdb.add_tendon_2d with list_qtmodel_api and use
-        call_qtmodel_api. This dedicated tool retains three-value profile points.
+        Supporting SDK and desktop builds accept a fourth 0/1 value per point
+        or a separate vertical_bot_flags list. Supply the associated beam IDs
+        for a new straight tendon that follows the bottom slab. Check the saved
+        definition after writing. Use mdb.preview_tendon_2d for a local preview.
 
         Use for a planar tendon profile; add_tendon_3d accepts spatial points.
         Create the referenced property with create_tendon_property first. This
@@ -157,8 +163,9 @@ def register_tendon_tools(mcp: MCPServer, provider: BridgeProvider):
         Args:
             name: Tendon name (钢束名称)
             property_name: Tendon property name, must exist (钢束特性名，须已创建)
-            control_points: Profile control points [[x, z, r], ...]
-                            (控制点信息 [[x, z, 半径r], ...])
+            control_points: At least two [x, z, r] or [x, z, r, follow_bottom] points.
+                Use 1 to follow the bottom slab and 0 to disable it. For line_type=2
+                the last radius must be zero (折线点末点半径为零，第四项为贴底标记).
             point_insert: Exactly three values: [x,y,z] for straight positioning;
                 for track positioning, [end, direction, element_id] where end is
                 1=I or 2=J and direction is 1=I-to-J or 2=J-to-I
@@ -169,6 +176,9 @@ def register_tendon_tools(mcp: MCPServer, provider: BridgeProvider):
             symmetry: Symmetry point (对称点): 0=left end(左端), 1=right end(右端),
                       2=asymmetric(不对称)
             group_name: Tendon group name (钢束组名)
+            vertical_bot_flags: Optional boolean per point, matching any fourth values (逐点贴底标记).
+            relevant_element_ids: Distinct positive beam IDs. Omit to use the desktop default,
+                or pass [] to clear the custom association (关联梁单元，空列表清除自定义关联).
 
         Example:
             create_tendon_2d(name="T1", property_name="15-10",
@@ -176,6 +186,18 @@ def register_tendon_tools(mcp: MCPServer, provider: BridgeProvider):
                              point_insert=[0, 0, 0])
         """
         try:
+            options: dict[str, Any] = {}
+            if vertical_bot_flags is not None:
+                if len(vertical_bot_flags) != len(control_points) or any(
+                    type(flag) is not bool or (len(point) == 4 and point[3] != int(flag))
+                    for point, flag in zip(control_points, vertical_bot_flags, strict=True)
+                ):
+                    raise ToolInputError("vertical_bot_flags must match every control point")
+                options["vertical_bot_flags"] = vertical_bot_flags
+            if relevant_element_ids is not None:
+                options["relevant_element_ids"] = relevant_element_ids
+            if line_type == 2 and control_points and control_points[-1][2] != 0:
+                raise ToolInputError("The last control point of a polyline must have zero radius")
             provider.add_tendon_2d(
                 name=name,
                 property_name=property_name,
@@ -186,6 +208,7 @@ def register_tendon_tools(mcp: MCPServer, provider: BridgeProvider):
                 symmetry=symmetry,
                 control_points=[tuple(pt) for pt in control_points],
                 point_insert=tuple(point_insert),
+                **options,
             )
             return f"2D Tendon '{name}' created (2D钢束 '{name}' 创建成功)"
         except ToolError:

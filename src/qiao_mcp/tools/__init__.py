@@ -1634,7 +1634,7 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
 
         For a single-stage model, specify self-weight in add_construction_stage
         or use this tool to change the group's assignment. Stage merging requires
-        full desktop capability and is unavailable on the current restricted API.
+        the desktop capability construction_stage_definition=1.
 
         Args:
             stage_name: Construction stage name (施工阶段名)
@@ -2821,8 +2821,8 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
         Structure rows must contain exactly four values; boundary/load rows
         exactly two. Invalid rows and index=0 are rejected before sending.
         sub_steps (including []) requires SDK support AND the desktop capability
-        construction_stage_definition=1. The current restricted API cannot write
-        sub-steps; omit this option. Read the resulting full definition through
+        construction_stage_definition=1. Omit this option on desktops without
+        that capability. Read the resulting full definition through
         call_qtmodel_api with mdb.get_construction_stage_definition(stage_id=...).
 
         When to use vs. siblings: creating a stage here; editing one that exists
@@ -2833,7 +2833,7 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
 
         (在已有阶段之后追加一个阶段并刷新模型。此处引用的每个组都须已存在。阶段是累积的：
         某阶段激活的内容在后续阶段保持激活，除非被钝化。支持结构组/边界组/荷载组
-        的钝化、临时荷载及释放行为参数。当前 API 不支持写入子步，请省略 sub_steps。
+        的钝化、临时荷载及释放行为参数。桥通未声明完整阶段能力时请省略 sub_steps。
         选型：建阶段用本工具；改已有阶段用 update_construction_stage；删用
         remove_construction_stage；合并为运营阶段用 merge_operation_stage。
         还须用 configure_analysis(do_construction_stage=True) 打开施工阶段分析。)
@@ -2851,7 +2851,7 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
                       (时长，单位天，支持小数；旧版不支持时明确报错，不截断)
             sub_steps: Sub-step durations in days, e.g. [0.25, 1.5]. None omits the
                        option; any list requires construction_stage_definition=1
-                       and SDK support (子步需桥通完整阶段能力；当前 API 请省略)
+                       and SDK support (子步需桥通完整阶段能力，未声明时请省略)
             delete_structures: Structure group names to deactivate (钝化结构组名称)
             delete_boundaries: Boundary group names to deactivate (钝化边界组名称)
             delete_loads: Load groups to deactivate [[name, time], ...],
@@ -2990,25 +2990,36 @@ def register_modeling_tools(mcp: MCPServer, provider: BridgeProvider):
             kwargs: dict[str, Any] = {"read_timeout": read_timeout}
             if show_view:
                 kwargs["show_view"] = True
-            loop = asyncio.get_running_loop()
-            solve = loop.run_in_executor(
-                None, copy_context().run, lambda: provider.run_analysis(**kwargs)
-            )
-            elapsed = 0
-            # 每 5 秒发一次进度心跳，直到求解线程返回
-            while True:
-                done, _ = await asyncio.wait({solve}, timeout=5)
-                if done:
-                    status = await solve  # 传播求解线程中的异常
-                    break
-                elapsed += 5
-                try:
-                    await ctx.report_progress(
-                        progress=elapsed, total=read_timeout,
-                        message=f"Solving… {elapsed}s elapsed (求解中，已用 {elapsed}s)",
-                    )
-                except Exception:
-                    pass  # 进度上报失败不应影响求解
+            if getattr(provider, "is_headless", False):
+                from qiao_mcp.execution import wait_for_operation
+
+                status = await wait_for_operation(
+                    lambda: provider.run_analysis(**kwargs),
+                    ctx,
+                    label="Solving / 求解中",
+                    total=read_timeout,
+                    provider=provider,
+                )
+            else:
+                loop = asyncio.get_running_loop()
+                solve = loop.run_in_executor(
+                    None, copy_context().run, lambda: provider.run_analysis(**kwargs)
+                )
+                elapsed = 0
+                # 每 5 秒发一次进度心跳，直到求解线程返回
+                while True:
+                    done, _ = await asyncio.wait({solve}, timeout=5)
+                    if done:
+                        status = await solve  # 传播求解线程中的异常
+                        break
+                    elapsed += 5
+                    try:
+                        await ctx.report_progress(
+                            progress=elapsed, total=read_timeout,
+                            message=f"Solving… {elapsed}s elapsed (求解中，已用 {elapsed}s)",
+                        )
+                    except Exception:
+                        pass  # 进度上报失败不应影响求解
             # 用户终止等结局不抛错而是返回状态，必须核对后才能宣告完成
             state = str(status.get("state", "")).lower() if isinstance(status, dict) else ""
             if (
