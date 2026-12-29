@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+### Changed
+
+- **Minimalist architecture (breaking)**: Refactored Qiao-MCP from 156 fine-grained
+  wrapper tools and 4 catalog layouts (`discovery` / `domains` / `flat` / `slim`)
+  into a direct 8-tool bridge modeled after `blender-mcp`, focused on the
+  *Inspect -> Execute -> Visually Verify* loop and designed to pair cleanly with
+  domain Skills.
+- Slimmed `QtModelProvider`, `server.py`, `tools/envelope.py`, and `tools/schemas.py`
+  while preserving `--headless` single-thread session routing, connection diagnostics,
+  model lifecycle/instance guards, and all 7 read-only `bridge://model/*` MCP resources.
+- Removed unused heavy runtime dependencies (`numpy`, `openpyxl`, `pandas`) from
+  `pyproject.toml` and `uv.lock`.
+- Removed legacy MCP prompts that were coupled to removed fine-grained tool names.
+
+### Added
+
+- Add `execute_qtmodel_code` to execute `qtmodel` Python snippets directly against the
+  active desktop or `--headless` session with pre-injected `mdb`, `odb`, and `cdb`
+  handles, capturing `stdout`/`stderr`, optional structured `result`, and tracebacks.
+- Add `qiao_mcp.ast_guard` static Python AST safety guard (`QIAO_MCP_SAFE_MODE=1` by
+  default) blocking high-risk system, network, dynamic-exec, and file-deletion calls.
+- Add `get_model_summary` as a clean structured model summary tool alongside
+  `check_qiaotong_connection`, `get_model_status`, `get_model_edit_readiness`,
+  `save_model_screenshot`, `plot_analysis_result`, and `set_view_angle`.
+
 ## [0.8.1] - 2026-12-29
 
 ### Added

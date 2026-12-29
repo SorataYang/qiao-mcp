@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.SorataYang/qiao-mcp",
-  "title": "Qiao-MCP — Bridge Engineering (桥梁工程)",
-  "description": "Full-lifecycle bridge structural analysis — modeling, staging, code checks.",
-  "version": "0.8.1",
+  "title": "Qiao-MCP — Minimal Bridge Engineering MCP (桥通极简 MCP 桥接)",
+  "description": "Minimal MCP bridge for QiaoTong structural analysis: inspect state, execute qtmodel code, and verify visually.",
+  "version": "0.9.0",
   "websiteUrl": "https://github.com/SorataYang/qiao-mcp",
   "repository": {
     "url": "https://github.com/SorataYang/qiao-mcp",
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "qiao-mcp",
-      "version": "0.8.1",
+      "version": "0.9.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -22,7 +22,7 @@
       "environmentVariables": [
         {
           "name": "BRIDGE_PROVIDER",
-          "description": "Backend adapter to use. Currently only 'qtmodel' (QiaoTong) is implemented; more backends are planned.",
+          "description": "Backend adapter to use. Currently 'qtmodel' (QiaoTong) is implemented.",
           "default": "qtmodel",
           "choices": [
             "qtmodel"
@@ -31,8 +31,14 @@
         },
         {
           "name": "QIAOTONG_HTTP_URL",
-          "description": "Override the QiaoTong HTTP endpoint. Only needed when the software runs on another machine or a non-default port — must use the host 'localhost' rather than 127.0.0.1.",
+          "description": "Override the QiaoTong HTTP endpoint. Must use 'localhost' rather than 127.0.0.1 for Windows HTTP.sys compatibility.",
           "placeholder": "http://localhost:55125/pythonForQt/",
+          "isRequired": false
+        },
+        {
+          "name": "QIAO_MCP_SAFE_MODE",
+          "description": "Enable static Python AST safety checks for execute_qtmodel_code (enabled by default: '1'; set '0' to disable).",
+          "default": "1",
           "isRequired": false
         }
       ]
