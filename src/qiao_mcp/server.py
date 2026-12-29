@@ -21,7 +21,15 @@ if sys.platform == "win32":
 
 from qiao_mcp import __version__
 from qiao_mcp.domain_server import CATALOG_LAYOUT_ENV, DEFAULT_CATALOG_LAYOUT, DomainMCPServer
-from qiao_mcp.headless import HeadlessConfig
+from qiao_mcp.headless import (
+    HEADLESS_EXE_ENV,
+    HEADLESS_LOG_DIR_ENV,
+    HEADLESS_PORT_ENV,
+    HEADLESS_REUSABLE_ENV,
+    HEADLESS_SHOW_CONSOLE_ENV,
+    HEADLESS_TIMEOUT_ENV,
+    HeadlessConfig,
+)
 from qiao_mcp.prompts import register_prompts
 from qiao_mcp.providers import PROVIDER_ENV, create_provider
 from qiao_mcp.resources import register_resources
@@ -83,7 +91,7 @@ if _CATALOG_LAYOUT == "discovery":
         "All original operations and domain calls remain callable for compatibility.\n\n"
     )
 
-_SERVER_INSTRUCTIONS = (
+_INSTRUCTION_PREFIX = (
     f"You are an AI assistant for bridge structural design "
     f"using {provider.get_software_name()} via Qiao-MCP.\n"
     "Start with check_qiaotong_connection; use get_model_status to confirm the "
@@ -102,8 +110,9 @@ _SERVER_INSTRUCTIONS = (
     "not support this instance binding.\n\n"
     + _CATALOG_GUIDE
     + "## Software-Specific Rules — Read Before Using Any Tool\n"
-    + provider.get_llm_instructions()
-    + "\n## Available Tool Groups\n"
+)
+_TOOL_GUIDE = (
+    "\n## Available Tool Groups\n"
     "Core:     create_nodes_linear, create_nodes, create_elements, create_material, create_section (全部参数化截面类型), create_polygon_section, create_line_width_section, create_section_from_properties\n"
     "Loads:    create_load_group, create_load_case, set_self_weight_stage, set_gravity, apply_nodal_force, apply_beam_distributed_load, add_system_temperature, add_gradient_temperature, add_support_settlement\n"
     "Boundary: set_support, add_elastic_link, add_master_slave_link, add_elastic_support\n"
@@ -145,18 +154,15 @@ _SERVER_INSTRUCTIONS = (
 
 # ── Initialize MCP Server ─────────────────────────────────────────────
 
-mcp = DomainMCPServer("qiao-mcp", catalog_layout=_CATALOG_LAYOUT, instructions=_SERVER_INSTRUCTIONS, version=__version__)
-
-# ── Register Tools (wrapped with the structured-return envelope) ──────
-# 所有工具注册统一经 envelope 包装：成功返回结构化 dict，失败抛 ToolError。
-
-register_tool_catalog(mcp, provider)
-
-# Resources 与 Prompts 不经工具包装
-register_resources(mcp, provider)
-register_prompts(mcp)
-
-logger.info(f"🌉 Qiao-MCP server initialized with {provider.get_software_name()} backend")
+def _create_server() -> DomainMCPServer:
+    instructions = _INSTRUCTION_PREFIX + provider.get_llm_instructions() + _TOOL_GUIDE
+    server = DomainMCPServer(
+        "qiao-mcp", catalog_layout=_CATALOG_LAYOUT, instructions=instructions, version=__version__,
+    )
+    register_tool_catalog(server, provider)
+    register_resources(server, provider)
+    register_prompts(server)
+    return server
 
 
 # ── Entry Point ───────────────────────────────────────────────────────
@@ -210,26 +216,18 @@ def _parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _apply_cli_headless(args: argparse.Namespace) -> None:
-    has_headless_flag = any((
-        args.headless,
-        args.headless_exe is not None,
-        args.headless_port is not None,
-        args.headless_timeout is not None,
-        args.headless_log_dir is not None,
-        args.headless_show_console,
-        args.headless_reusable,
-    ))
-    if not has_headless_flag:
+    options = {
+        HEADLESS_EXE_ENV: args.headless_exe,
+        HEADLESS_TIMEOUT_ENV: args.headless_timeout,
+        HEADLESS_PORT_ENV: args.headless_port,
+        HEADLESS_LOG_DIR_ENV: args.headless_log_dir,
+        HEADLESS_SHOW_CONSOLE_ENV: "1" if args.headless_show_console else None,
+        HEADLESS_REUSABLE_ENV: "1" if args.headless_reusable else None,
+    }
+    overrides = {key: str(value) for key, value in options.items() if value is not None}
+    if not args.headless and not overrides:
         return
-    base = HeadlessConfig.from_env() or HeadlessConfig()
-    config = HeadlessConfig(
-        exe_path=args.headless_exe if args.headless_exe is not None else base.exe_path,
-        timeout=args.headless_timeout if args.headless_timeout is not None else base.timeout,
-        port=args.headless_port if args.headless_port is not None else base.port,
-        log_dir=args.headless_log_dir if args.headless_log_dir is not None else base.log_dir,
-        show_console=args.headless_show_console or base.show_console,
-        strict=False if args.headless_reusable else base.strict,
-    )
+    config = HeadlessConfig.from_options({**os.environ, **overrides})
     configure = getattr(provider, "configure_headless", None)
     if not callable(configure):
         raise ValueError(
@@ -247,12 +245,18 @@ def _apply_cli_headless(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None):
     """Run the Qiao-MCP server."""
     args = _parse_cli_args(argv)
+    was_headless = provider.is_headless
     _apply_cli_headless(args)
     try:
-        mcp.run(transport="stdio")
+        # MCPServer captures its initialize instructions at construction time.
+        # Keep the importable server for embedding, but honor a CLI mode change.
+        server = _create_server() if __name__ == "__main__" or provider.is_headless != was_headless else mcp
+        server.run(transport="stdio")
     finally:
         provider.close()
 
 
 if __name__ == "__main__":
     main()
+else:
+    mcp = _create_server()

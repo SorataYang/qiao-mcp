@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import threading
 from contextvars import ContextVar
 from types import SimpleNamespace
@@ -11,6 +12,8 @@ from unittest.mock import Mock
 
 import pytest
 from conftest import ready_model_state, tool_fns
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from qiao_mcp.headless import (
     HEADLESS_ENV,
@@ -26,6 +29,7 @@ from qiao_mcp.headless import (
 from qiao_mcp.providers.qtmodel_provider import QtModelProvider
 from qiao_mcp.resources import register_resources
 from qiao_mcp.tools import register_modeling_tools
+from qiao_mcp.tools.api_gateway import register_api_gateway_tools
 from qiao_mcp.tools.checking import register_checking_tools
 from qiao_mcp.tools.envelope import ToolError
 from qiao_mcp.tools.jobs import register_job_tools
@@ -252,8 +256,82 @@ def test_provider_headless_connection_status_and_startup_failure(monkeypatch):
         assert result["connected"] is False
         assert "HEADLESS_NOT_SUPPORTED" in result["message"]
         assert result["client"]["headless"]["started"] is False
+        assert failing.is_available() is False
     finally:
         failing.close()
+
+
+def test_headless_missing_state_api_blocks_writes_without_probing_desktop(monkeypatch):
+    from qtmodel.core.qt_server import QtServer
+
+    monkeypatch.delattr(QtServer, "get_model_state", raising=False)
+    probe = Mock(side_effect=AssertionError("unexpected desktop probe"))
+    monkeypatch.setattr(QtServer, "get_connection_status", probe)
+    factory = Mock(side_effect=RuntimeError("unsupported SDK"))
+    provider = _make_headless_provider(factory)
+    provider._mdb.add_nodes = Mock()
+    provider._mdb.update_model = Mock()
+    # Keep the actual state probe instead of tool_fns' default ready snapshot.
+    monkeypatch.setattr(provider, "get_model_state", provider.get_model_state)
+    try:
+        tools = tool_fns(register_modeling_tools, provider)
+        with pytest.raises(ToolError, match="HEADLESS_SDK_UNSUPPORTED"):
+            tools["create_nodes"](node_data=[[0.0, 0.0, 0.0]])
+        with pytest.raises(RuntimeError, match="HEADLESS_SDK_UNSUPPORTED"):
+            provider.ensure_operation_allowed("lifecycle")
+        assert provider.get_model_state()["connected"] is False
+        provider._mdb.add_nodes.assert_not_called()
+        provider._mdb.update_model.assert_not_called()
+        factory.assert_not_called()
+        probe.assert_not_called()
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_capabilities_start_and_use_the_headless_session_on_first_call(direct):
+    factory = Mock(side_effect=FakeHeadlessSession)
+    provider = _make_headless_provider(factory)
+
+    def capabilities():
+        session = _TEST_HEADLESS_CTX.get()
+        assert isinstance(session, FakeHeadlessSession)
+        session.assert_on_owner_thread()
+        return {"ready": True}
+
+    provider._mdb.get_capabilities = capabilities
+    try:
+        tools = tool_fns(register_api_gateway_tools, provider)
+        tools["list_qtmodel_api"](api_object="mdb", pattern="get_capabilities")
+        factory.assert_not_called()
+        if direct:
+            assert provider.call_api("mdb", "get_capabilities") == {"ready": True}
+        else:
+            result = tools["call_qtmodel_api"](api_object="mdb", method="get_capabilities")
+            assert result["status"] == "success"
+        factory.assert_called_once()
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("failure", ["unsupported", "failed", "closed"])
+def test_capabilities_never_fall_back_to_desktop(monkeypatch, failure):
+    import qtmodel
+
+    starter = Mock(side_effect=RuntimeError("HEADLESS_START_FAILED"))
+    if failure == "closed":
+        starter = Mock(return_value=SimpleNamespace(closed=True))
+    monkeypatch.setattr(qtmodel, "start_headless", None if failure == "unsupported" else starter, raising=False)
+    monkeypatch.setattr(qtmodel, "headless_session", None, raising=False)
+    provider = _make_headless_provider(None)
+    provider._mdb.get_capabilities = Mock(return_value={"ready": True})
+    try:
+        tools = tool_fns(register_api_gateway_tools, provider)
+        with pytest.raises(ToolError, match="HEADLESS_"):
+            tools["call_qtmodel_api"](api_object="mdb", method="get_capabilities")
+        provider._mdb.get_capabilities.assert_not_called()
+    finally:
+        provider.close()
 
 
 def test_sync_and_async_tools_run_on_headless_owner_thread(monkeypatch):
@@ -410,3 +488,59 @@ def test_server_cli_parses_headless_options(monkeypatch):
             strict=False,
         )
     ]
+
+
+@pytest.mark.parametrize("enabled", [None, "0", "1"])
+def test_headless_cli_inherits_env_and_explicit_options_win(monkeypatch, enabled):
+    from qiao_mcp import server
+
+    if enabled is None:
+        monkeypatch.delenv(HEADLESS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(HEADLESS_ENV, enabled)
+    monkeypatch.setenv(HEADLESS_EXE_ENV, "C:/custom/Qiaotong.exe")
+    monkeypatch.setenv(HEADLESS_TIMEOUT_ENV, "163")
+    monkeypatch.setenv(HEADLESS_PORT_ENV, "18372")
+    monkeypatch.setenv(HEADLESS_LOG_DIR_ENV, "C:/custom/logs")
+    monkeypatch.setenv(HEADLESS_SHOW_CONSOLE_ENV, "1")
+    monkeypatch.setenv(HEADLESS_REUSABLE_ENV, "true")
+    provider = QtModelProvider(headless=False)
+    monkeypatch.setattr(server, "provider", provider)
+    try:
+        server._apply_cli_headless(server._parse_cli_args(["--headless"]))
+        assert provider._headless.config == HeadlessConfig(
+            exe_path="C:/custom/Qiaotong.exe", timeout=163, port=18372,
+            log_dir="C:/custom/logs", show_console=True, strict=False,
+        )
+        server._apply_cli_headless(server._parse_cli_args([
+            "--headless-exe", "C:/other/Qiaotong.exe", "--headless-timeout", "91",
+        ]))
+        assert provider._headless.config == HeadlessConfig(
+            exe_path="C:/other/Qiaotong.exe", timeout=91, port=18372,
+            log_dir="C:/custom/logs", show_console=True, strict=False,
+        )
+        assert not provider._headless.diagnostics()["started"]
+    finally:
+        provider.close()
+
+
+def test_headless_cli_and_env_send_identical_initialize_instructions():
+    async def instructions(*flags, enabled):
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "qiao_mcp.server", *flags],
+            env={HEADLESS_ENV: enabled, HEADLESS_EXE_ENV: "C:/missing/Qiaotong.exe"},
+        )
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                return (await session.initialize()).instructions
+
+    async def check():
+        desktop = await instructions(enabled="0")
+        env = await instructions(enabled="1")
+        cli = await instructions("--headless", enabled="0")
+        assert "Headless Mode" not in desktop
+        assert "Headless Mode" in env and "show_view=False" in env
+        assert cli == env
+
+    asyncio.run(asyncio.wait_for(check(), timeout=45))

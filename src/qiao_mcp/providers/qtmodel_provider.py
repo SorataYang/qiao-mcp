@@ -105,7 +105,7 @@ class QtModelProvider(BridgeProvider):
         self._probe_at = 0.0
 
     def run_in_session(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Run fn on the headless session thread (lazily starting it), or directly in desktop mode."""
+        """Route work to its owner thread. Local-only operations need no running process."""
         manager = self._headless
         if manager is None:
             return fn(*args, **kwargs)
@@ -125,11 +125,12 @@ class QtModelProvider(BridgeProvider):
         manager = self._headless
         if manager is not None:
             manager.close()
+            self._probe_cache = None
 
     def _ensure_headless_ready(self) -> None:
         manager = self._headless
         if manager is not None:
-            manager.ensure_session()
+            manager.require_session_on_worker()
 
     def _try_import(self):
         """Import qtmodel and bind mdb/odb/cdb.
@@ -159,6 +160,11 @@ class QtModelProvider(BridgeProvider):
                     "(qtmodel 导入失败，请安装完整发行版并检查缺失的模块或依赖)"
                 )
         except Exception as e:
+            if self.is_headless:
+                # Diagnosing an adapter import must not trigger a desktop handshake.
+                self._available = False
+                self._unavailable_reason = f"Headless qtmodel import failed ({type(e).__name__}: {e})."
+                return
             # qtmodel is installed but QiaoTong software is likely not running.
             # qtmodel 2.6 起能区分"软件未启动"与"桥通 API 版本不匹配"，
             # 后者要求用户升级软件而非启动软件，必须分开告知。
@@ -217,7 +223,9 @@ class QtModelProvider(BridgeProvider):
             }
 
         probe = getattr(QtServer, "get_connection_status", None)
-        if probe is None:
+        if not callable(probe):
+            if self.is_headless:
+                return self._unsupported_headless_probe("get_connection_status")
             # qtmodel < 2.6：无握手 API，只能回报本地探测结果
             return {
                 "status": "unknown",
@@ -299,6 +307,16 @@ class QtModelProvider(BridgeProvider):
             return probe()
         return result
 
+    @staticmethod
+    def _unsupported_headless_probe(method: str) -> dict[str, Any]:
+        return {
+            "status": "headless_sdk_unsupported",
+            "connected": False,
+            "compatible": None,
+            "message": f"HEADLESS_SDK_UNSUPPORTED: 当前 qtmodel 缺少 {method}，无法确认无界面会话。",
+            "action": "请安装支持无界面模式的 qtmodel 和配套桥通。",
+        }
+
     def get_model_state(self) -> dict[str, Any]:
         """Return the bridge-owned lifecycle and operation-capability snapshot.
 
@@ -308,9 +326,8 @@ class QtModelProvider(BridgeProvider):
           版本号无关：PyPI 上的 2.8.2 wheel（2026-08-20）是从上游 340e94e 打包的，
           该分支早于模型状态特性（67e2f03，2026-08-21）合入（5f4f4eb），因此没有
           这个方法；而上游源码（如 fb19a6a）仍标 2.8.2 却已带上它。同一个版本号
-          下两种 qtmodel 并存，只能按能力探测、不能按版本判断。守卫能力不存在
-          谈不上"状态未知"——沿用 2.6.x 的行为放行即可，否则装着 PyPI wheel 的
-          用户一升级 qiao-mcp 就把全部工具锁死。
+          下两种 qtmodel 并存，只能按能力探测、不能按版本判断。仅桌面模式沿用
+          旧版放行行为。无界面模式缺少该接口时拒绝操作，避免误连桌面。
         - ``state_unknown``：qtmodel 有该 API，但**桥通**没在握手里给 model_state
           （桥通版本偏旧）。此时守卫可用而状态确实未知，必须 fail closed：
           2.8.2 已删除版本握手，这条阻断是"桥通太旧"的唯一信号。
@@ -329,7 +346,9 @@ class QtModelProvider(BridgeProvider):
             }
 
         probe = getattr(QtServer, "get_model_state", None)
-        if probe is None:
+        if not callable(probe):
+            if self.is_headless:
+                return self._unsupported_headless_probe("get_model_state")
             return {
                 "status": "guard_unavailable",
                 "connected": self._available,
@@ -389,7 +408,7 @@ class QtModelProvider(BridgeProvider):
             return {"status": "not_connected", "connection": connection,
                     "message": "桥通连接不可用，编辑就绪状态未知。"}
         try:
-            result = self._parse(method())
+            result = self._parse(self.run_in_session(method))
         except NotImplementedError as e:
             return {"status": "server_unsupported", "message": str(e),
                     "action": "请升级桥通以支持编辑就绪诊断。"}
@@ -408,7 +427,7 @@ class QtModelProvider(BridgeProvider):
     def ensure_operation_allowed(self, operation: str) -> None:
         """Fail closed when the current bridge state rejects an MCP operation.
 
-        唯一的放行例外是 guard_unavailable——所装 qtmodel 没有 get_model_state
+        唯一的放行例外是桌面模式下的 guard_unavailable——所装 qtmodel 没有 get_model_state
         （PyPI 2.8.2 wheel 及更早版本），守卫能力缺失不等于状态危险，按 2.6.x 的
         旧行为放行（否则这些用户升级 qiao-mcp 后每个工具都会被锁死）。
         桥通侧的 state_unknown 仍 fail closed。
@@ -419,6 +438,8 @@ class QtModelProvider(BridgeProvider):
         checking = self._checking_snapshot.get()
         result = checking[1] if checking is not None and checking[0] == id(self) else self.get_model_state()
         if result.get("status") == "guard_unavailable":
+            if self.is_headless:
+                raise RuntimeError(self._unsupported_headless_probe("get_model_state")["message"])
             return
 
         state = result.get("model_state")
@@ -610,7 +631,7 @@ class QtModelProvider(BridgeProvider):
             return False
         status = self._probe_connection()
         if status is None:
-            return True  # 无从判断，保持乐观
+            return not self.is_headless  # 只在旧版桌面模式下沿用无探测接口的兼容行为
         # compatible is False 只可能来自 2.6/2.7 的 version_mismatch（connected=True
         # 但版本不符，同样不可用）；2.8.2 起该状态已不存在，compatible 恒为 True，
         # 此处的 `is not False` 对两代都成立，故无需按版本分支。
@@ -711,12 +732,17 @@ class QtModelProvider(BridgeProvider):
         )
 
 
-    def _require_available(self):
-        """Raise error if provider is not available."""
+    def _require_imported(self) -> None:
+        """Local signature inspection only needs the SDK, never a running process."""
         if not self._available:
             raise RuntimeError(
                 f"qtmodel provider unavailable: {self._unavailable_reason}"
             )
+
+    def _require_available(self) -> None:
+        """Ensure SDK work cannot escape a managed headless session."""
+        self._require_imported()
+        self._ensure_headless_ready()
 
     def _optional_mdb_parameter(
         self, method: str, parameter: str, value: Any
@@ -1255,7 +1281,7 @@ class QtModelProvider(BridgeProvider):
         """List callable qtmodel API methods with signatures, filtered by substring."""
         import inspect
 
-        self._require_available()
+        self._require_imported()
         obj = self._resolve_api_object(api_object)
         out = []
         for name in dir(obj):
@@ -1362,9 +1388,12 @@ class QtModelProvider(BridgeProvider):
 
     def call_api(self, api_object: str, method: str, kwargs: dict | None = None) -> Any:
         """Call a whitelisted qtmodel API method after validating the signature."""
+        return self.run_in_session(self._call_api, api_object, method, kwargs)
+
+    def _call_api(self, api_object: str, method: str, kwargs: dict | None) -> Any:
         import inspect
 
-        self._require_available()
+        self._require_imported()
         obj = self._resolve_api_object(api_object)
         if method.startswith("_") or method in self._API_BLOCKLIST:
             raise ValueError(
@@ -1392,6 +1421,8 @@ class QtModelProvider(BridgeProvider):
                 raise ValueError(
                     f"Arguments do not match (参数不匹配): {e}. Real signature (真实签名): {method}{sig}"
                 ) from e
+            # Connection-only calls such as get_capabilities skip the model state probe.
+            self._ensure_headless_ready()
             if api_object == "mdb":
                 self._guard_stage_options(method, kwargs)
                 if method in {"add_tendon_2d", "update_tendon"}:

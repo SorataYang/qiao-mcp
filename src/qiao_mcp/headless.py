@@ -111,6 +111,11 @@ class HeadlessConfig:
         source = environ if env is None else env
         if not _parse_bool(source.get(HEADLESS_ENV), env_name=HEADLESS_ENV, default=False):
             return None
+        return cls.from_options(source)
+
+    @classmethod
+    def from_options(cls, source: Mapping[str, str]) -> HeadlessConfig:
+        """Parse session options once headless mode has been selected by either entry point."""
         exe = (source.get(HEADLESS_EXE_ENV) or "").strip() or None
         log_dir = (source.get(HEADLESS_LOG_DIR_ENV) or "").strip() or None
         show_console = _parse_bool(
@@ -206,28 +211,32 @@ class HeadlessSessionManager:
 
     def ensure_session(self) -> Any:
         """Start the headless QiaoTong process lazily on the owning worker thread."""
-        def _start() -> Any:
-            if self._closed:
-                raise RuntimeError(
-                    "HEADLESS_CLOSED: headless session has been closed "
-                    "(无界面会话已关闭，未连接其他桥通)."
-                )
-            if self._session is not None:
-                if getattr(self._session, "closed", False):
-                    raise RuntimeError(
-                        "HEADLESS_DISCONNECTED: headless QiaoTong session has exited "
-                        "(无界面桥通进程已退出，未连接其他桥通)."
-                    )
-                return self._session
+        return self.run(self.require_session_on_worker)
+
+    def require_session_on_worker(self) -> Any:
+        """Only the owning thread may proceed into an SDK call after this check."""
+        if threading.current_thread() is not self._worker_thread:
+            raise RuntimeError(
+                "HEADLESS_SCOPE_MISMATCH: run the entire operation on the headless session thread "
+                "(请在无界面会话线程执行完整操作)."
+            )
+        if self._closed:
+            raise RuntimeError("HEADLESS_CLOSED: headless session has been closed (无界面会话已关闭).")
+        if self._session is None:
             session = self._factory(self.config)
+            if session is None:
+                raise RuntimeError("HEADLESS_START_FAILED: qtmodel returned no headless session.")
             self._session = session
             with self._lock:
                 if not self._atexit_registered:
                     atexit.register(self.close)
                     self._atexit_registered = True
-            return session
-
-        return self.run(_start)
+        if getattr(self._session, "closed", False):
+            raise RuntimeError(
+                "HEADLESS_DISCONNECTED: headless QiaoTong session has exited "
+                "(无界面桥通进程已退出，未连接其他桥通)."
+            )
+        return self._session
 
     def diagnostics(self) -> dict[str, Any]:
         """Return non-sensitive session metadata suitable for connection diagnostics."""
