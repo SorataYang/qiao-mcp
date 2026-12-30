@@ -268,10 +268,12 @@ def test_headless_missing_state_api_blocks_reads_without_probing_desktop(monkeyp
         provider.close()
 
 
-def test_execute_qtmodel_code_starts_and_runs_on_headless_owner_thread():
+def test_execute_qtmodel_code_starts_and_runs_on_headless_owner_thread(monkeypatch):
+    monkeypatch.setenv("QIAO_MCP_ENABLE_CODE_EXEC", "1")
     sessions: list[FakeHeadlessSession] = []
     factory = Mock(side_effect=lambda cfg: (sessions.append(FakeHeadlessSession(cfg)) or sessions[-1]))
     provider = _make_headless_provider(factory)
+    provider.get_model_state = lambda: (provider._ensure_headless_ready() or ready_model_state())
 
     def ping():
         session = _TEST_HEADLESS_CTX.get()
@@ -294,6 +296,8 @@ def test_execute_qtmodel_code_starts_and_runs_on_headless_owner_thread():
 @pytest.mark.parametrize("failure", ["unsupported", "failed", "closed"])
 def test_execute_qtmodel_code_never_falls_back_to_desktop(monkeypatch, failure):
     import qtmodel
+
+    monkeypatch.setenv("QIAO_MCP_ENABLE_CODE_EXEC", "1")
 
     starter = Mock(side_effect=RuntimeError("HEADLESS_START_FAILED"))
     if failure == "closed":

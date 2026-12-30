@@ -30,7 +30,7 @@ def state_with(**updates):
         ("save_model_screenshot", "view"),
         ("set_view_angle", "view"),
         ("plot_analysis_result", "result_read"),
-        ("execute_qtmodel_code", "connection"),
+        ("execute_qtmodel_code", "model_write"),
     ],
 )
 def test_tool_operation_classification(name, expected):

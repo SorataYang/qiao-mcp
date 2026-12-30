@@ -68,3 +68,5 @@ class CodeExecutionResult(MessageResult):
     stdout: str = Field(default="", description="Captured standard output from the executed code.")
     result: Any = Field(default=None, description="Optional JSON-serializable value assigned to `result` in the script.")
     safe_mode: bool = Field(description="Whether AST static safety checks were enforced for this execution.")
+    model_instance_id: str | None = Field(default=None, description="Observed QiaoTong model instance ID bound for this execution.")
+    model_revision: str | None = Field(default=None, description="Observed model revision at execution entry.")

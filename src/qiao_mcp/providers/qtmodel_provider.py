@@ -713,8 +713,20 @@ class QtModelProvider(BridgeProvider):
 
     # ── Model Summary & Read-Only Resources ────────────────────────────
 
+    def _read_project_metadata(self) -> dict[str, Any] | None:
+        """Best-effort read of native project metadata without breaking older SDKs."""
+        method = self._model_query_method("get_project_metadata")
+        if not callable(method):
+            return None
+        try:
+            meta = self._parse(method())
+            return meta if isinstance(meta, dict) and meta else None
+        except Exception:
+            return None
+
     def get_model_summary(self) -> dict[str, Any]:
         self._require_available()
+        metadata = self._read_project_metadata()
         if callable(self._model_query_method("get_model_summary")):
             native = self._query_model("get_model_summary")
             if not isinstance(native, dict) or native.get("error") or native.get("has_project") is False:
@@ -738,8 +750,11 @@ class QtModelProvider(BridgeProvider):
                 if type(value) is not int or value < 0:
                     raise RuntimeError(f"get_model_summary missing/invalid count: {key}")
                 normalized[field] = value
-            return {**native, **normalized, "summary_source": "native"}
-        return {
+            result = {**native, **normalized, "summary_source": "native"}
+            if metadata is not None:
+                result["project_metadata"] = metadata
+            return result
+        result = {
             "summary_source": "legacy_collections",
             "node_count": self._count(self.get_node_data()),
             "element_count": self._count(self.get_element_data()),
@@ -750,6 +765,9 @@ class QtModelProvider(BridgeProvider):
             "structure_group_count": self._count(self.get_structure_group_names()),
             "boundary_group_count": self._count(self._query_model("get_boundary_group_names")),
         }
+        if metadata is not None:
+            result["project_metadata"] = metadata
+        return result
 
     def get_node_data(self, ids: Any = None) -> list[dict]:
         self._require_available()

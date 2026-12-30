@@ -58,7 +58,7 @@ _OPERATION_MAP = {
     "save_model_screenshot": "view",
     "set_view_angle": "view",
     "plot_analysis_result": "result_read",
-    "execute_qtmodel_code": "connection",
+    "execute_qtmodel_code": "model_write",
 }
 
 

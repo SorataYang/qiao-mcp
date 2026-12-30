@@ -7,8 +7,10 @@ import os
 from collections.abc import Mapping
 
 SAFE_MODE_ENV = "QIAO_MCP_SAFE_MODE"
+CODE_EXEC_ENV = "QIAO_MCP_ENABLE_CODE_EXEC"
 
 _FALSY_VALUES = frozenset({"0", "false", "no", "off"})
+_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
 
 BLOCKED_MODULES = frozenset({
     "subprocess",
@@ -62,6 +64,15 @@ def is_safe_mode_enabled(env: Mapping[str, str] | None = None) -> bool:
     if raw is None:
         return True
     return raw.strip().lower() not in _FALSY_VALUES
+
+
+def is_code_exec_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Return False by default; require explicit opt-in via QIAO_MCP_ENABLE_CODE_EXEC=1."""
+    source = os.environ if env is None else env
+    raw = source.get(CODE_EXEC_ENV)
+    if raw is None:
+        return False
+    return raw.strip().lower() in _TRUTHY_VALUES
 
 
 def check_source(source: str) -> list[str]:

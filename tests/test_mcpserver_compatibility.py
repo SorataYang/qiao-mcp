@@ -13,7 +13,10 @@ def test_stdio_minimal_catalog_and_error_recovery():
         params = StdioServerParameters(
             command=sys.executable,
             args=[str(Path(__file__).with_name("mcpserver_stdio_fixture.py"))],
-            env={"QIAOTONG_HTTP_URL": "http://localhost:1/pythonForQt/"},
+            env={
+                "QIAOTONG_HTTP_URL": "http://localhost:1/pythonForQt/",
+                "QIAO_MCP_ENABLE_CODE_EXEC": "1",
+            },
         )
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
